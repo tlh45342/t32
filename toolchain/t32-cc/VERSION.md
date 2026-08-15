@@ -1,8 +1,12 @@
-# t32-cc 0.25.2
+# t32-cc 0.26.0
 
-String-literal terminator regression fix.
+Normal T32 application-driver milestone.
 
-- Guarantees that every C string literal emits its required trailing NUL byte.
-- Fixes literals whose visible length is an exact multiple of the assembler emitter's eight-byte chunk width.
-- Adds focused 7/8/9 and 15/16/17 character boundary regressions.
-- Preserves the 0.25.1 struct dot/arrow fixes.
+- Normal link mode now targets the flat application slot at `0x00040000`.
+- Links installed `crt0.o` first, then the user object, then `libt32.a`.
+- Adds `-nostartfiles`, `-nodefaultlibs`, and `-nostdlib` escape hatches.
+- Preserves `-S` and `-c` compile-only modes.
+- Normal applications can now be built with `t32-cc source.c -o program.bin`.
+- Adds Stage3-style application-return regression coverage.
+
+Previous 0.25.2 behavior and compiler-language regressions remain covered.

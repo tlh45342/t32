@@ -9,6 +9,9 @@ typedef enum {
     T32_OPCODE_TRAP  = 0x02,
     T32_OPCODE_IRET  = 0x03,
     T32_OPCODE_CPUID = 0x04,
+    T32_OPCODE_MRS   = 0x05,
+    T32_OPCODE_MSR   = 0x06,
+    T32_OPCODE_SVC   = 0x07,
 
     T32_OPCODE_MOV   = 0x08,
     T32_OPCODE_MOVI  = 0x09,

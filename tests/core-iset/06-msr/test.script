@@ -1,0 +1,8 @@
+reset
+logfile msr.log
+load msr.bin 0x00001000
+set pc 0x00001000
+run
+regs
+status
+quit

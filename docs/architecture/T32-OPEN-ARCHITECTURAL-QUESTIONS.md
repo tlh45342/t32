@@ -7,54 +7,35 @@
 
 ## 1. Condition and Status Model
 
-T32 currently maintains four arithmetic condition flags:
+**Resolved for STATUS/CONTROL v0.1.**
 
-- `C` — carry / no-borrow
-- `Z` — zero
-- `N` — negative
-- `V` — signed overflow
+T32 packs the arithmetic flags in `STATUS`:
 
-Arithmetic instructions and `CMP` / `CMPI` update these flags.
+- bit 0 `C` — carry / no-borrow
+- bit 1 `Z` — zero
+- bit 2 `N` — negative
+- bit 3 `V` — signed overflow
+- bits 4-31 — reserved, read as zero
 
-Ordinary conditional control flow remains explicit and register-based:
-
-```asm
-jz  r0, target
-jnz r0, target
-```
-
-These branches inspect the named register directly and do not implicitly consume `Z`.
-
-### Open questions
-
-- Should the four flags become a packed architectural `STATUS` register?
-- Should guest code be able to read status with an instruction such as:
+Guest code may read and restore the packed flags with:
 
 ```asm
 mrs r0, status
-```
-
-- Should guest code be able to restore status with an instruction such as:
-
-```asm
 msr status, r0
 ```
 
-- If `MSR` is added, should it be privileged or masked?
-- Which additional bits may later belong in `STATUS`?
-  - interrupt enable
-  - privilege or execution mode
-  - exception state
-  - reserved expansion bits
-- How are status bits saved and restored by traps, interrupts, `IRET`, and future task switching?
+`MSR STATUS` masks writes to the four defined bits. Register-based `JZ` and
+`JNZ` remain unchanged and do not consume STATUS implicitly.
 
-### Current direction
+`CONTROL` v0.1 is a separate special register. Bit 0 is `IE`, reserved as the
+architectural interrupt-enable state; bits 1-31 are reserved. The VM stores
+and reports `IE` now, while actual IRQ delivery remains future work.
 
-Keep register-based branches as the primary control-flow model.
+Still open:
 
-Do not redesign `JZ` or `JNZ` merely because condition flags exist.
-
-Formalize status only when interrupt, exception, task-switching, debugger, or compiler requirements provide enough evidence.
+- privilege restrictions on `MSR` once user/supervisor modes exist;
+- exception-time save/restore rules;
+- whether STATUS or CONTROL later gain additional defined bits.
 
 ---
 
@@ -239,3 +220,11 @@ Hidden architectural state should be minimized, but state required for arithmeti
 Open questions are not forgotten questions.
 
 They are intentionally deferred until implementation experience and measurement provide enough evidence for a durable decision.
+
+## Resolved in the SVC/IRET v0.1 milestone
+
+The common exception frame is now defined as 12 bytes on `r15`: saved CONTROL,
+saved STATUS, and saved return PC. `SVC` uses `VBR + 0x00`, clears the live IE
+bit after saving CONTROL, and `IRET` restores the three architected fields.
+General-register saving remains software responsibility. IRQ vector offsets,
+external interrupt delivery, privilege levels, and nesting policy remain open.

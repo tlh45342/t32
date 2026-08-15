@@ -42,7 +42,7 @@ def main() -> int:
     image = Path(sys.argv[2]).resolve()
     map_file = Path(sys.argv[3]).resolve()
 
-    print("Running T32 Stage3 Monitor 0.0.13 validation...")
+    print("Running T32 Stage3 Monitor 0.0.15 validation...")
     require(runner.is_file(), "t32-run exists")
     require(image.is_file() and image.stat().st_size > 0, "next.bin exists and is non-empty")
     require(map_file.is_file() and map_file.stat().st_size > 0, "link map exists and is non-empty")
@@ -73,12 +73,14 @@ def main() -> int:
         cwd=ROOT, check=False, timeout=15,
     )
     require(result.returncode == 0, "standalone stage-3 execution succeeds", result.stdout)
-    require("T32 Stage3 Monitor 0.0.13" in result.stdout, "C stage-3 banner appears", result.stdout)
+    require("T32 Stage3 Monitor 0.0.15" in result.stdout, "C stage-3 banner appears", result.stdout)
     require("time     show RTC UTC epoch seconds" in result.stdout,
             "NEXT.BIN identifies interactive monitor payload", result.stdout)
-    require("T32 Stage3 Monitor 0.0.13" in result.stdout, "interactive C monitor starts", result.stdout)
+    require("T32 Stage3 Monitor 0.0.15" in result.stdout, "interactive C monitor starts", result.stdout)
     require("help     show commands" in result.stdout, "help command executes", result.stdout)
     require("Stage3 load address 0x00020000" in result.stdout, "mem command executes", result.stdout)
+    require("Application slot    0x00040000" in result.stdout, "mem command publishes application slot", result.stdout)
+    require("run FILE load and run fixed-slot application" in result.stdout, "help publishes generic run command", result.stdout)
     match = re.search(r"RTC epoch:\s*([0-9]+)", result.stdout)
     require(match is not None, "time command reports RTC epoch", result.stdout)
     if match is not None:

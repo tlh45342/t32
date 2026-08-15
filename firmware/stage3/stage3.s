@@ -1,4 +1,4 @@
-; T32 C STAGE3 0.0.13 startup
+; T32 C STAGE3 0.0.15 startup
 ;
 ; Stage-3 ABI v0.1:
 ;   load/entry address 0x00020000
@@ -100,6 +100,232 @@ t32_getchar_wait:
     ldw  r0, [r2]
     ret
 
+; ---------------------------------------------------------------------------
+; t32_run_file -- primitive generic Stage3 flat-binary loader v0.2
+;
+; r0 points to a zero-terminated T32D filename.  The file is loaded into the
+; fixed application slot at 0x00040000 and CALLed.  Applications are still
+; linked for that same fixed address: there is no relocation or image header.
+;
+; Return r0: application return value, 1 disk read error, 2 file not found,
+;            3 invalid T32D directory contract.
+; Preserves r8-r14 for the C ABI.
+.global t32_run_file
+t32_run_file:
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    addi r14, r0, 4            ; requested filename after "run "
+
+    ; Read and validate T32D header in scratch RAM.
+    movi r0, 0
+    movi r1, 0
+    movi r2, 0x00003000
+    call 0x00001008
+    jnz  r0, run_finish
+    movi r3, 0x00003000
+    ldw  r1, [r3]
+    movi r2, 0x44323354
+    xor  r1, r1, r2
+    jnz  r1, run_bad_format
+
+    movi r3, 0x00003010
+    ldw  r10, [r3]             ; directory LBA
+    addi r3, r3, 4
+    ldw  r9, [r3]              ; directory entry count
+    movi r2, 32
+    xor  r1, r9, r2
+    jnz  r1, run_bad_format
+    addi r3, r3, 4
+    ldw  r1, [r3]              ; directory entry size
+    movi r2, 64
+    xor  r1, r1, r2
+    jnz  r1, run_bad_format
+
+run_scan_sector:
+    jz   r9, run_not_found
+    movi r0, 0
+    mov  r1, r10
+    movi r2, 0x00003000
+    call 0x00001008
+    jnz  r0, run_finish
+    movi r5, 0x00003000
+    movi r6, 8
+
+run_scan_entry:
+    jz   r9, run_not_found
+    movi r7, 0
+
+run_compare_name:
+    add  r3, r14, r7
+    ldb  r1, [r3]
+    add  r3, r5, r7
+    ldb  r2, [r3]
+    xor  r3, r1, r2
+    jz   r3, run_name_equal
+    ; ASCII case-insensitive fallback: toggle bit 0x20 in the requested byte.
+    movi r4, 0x20
+    xor  r4, r1, r4
+    xor  r3, r4, r2
+    jnz  r3, run_next_entry
+run_name_equal:
+    jz   r1, run_found
+    addi r7, r7, 1
+    movi r3, 32
+    xor  r3, r7, r3
+    jz   r3, run_next_entry
+    jmp  run_compare_name
+
+run_found:
+    addi r3, r5, 32
+    ldw  r11, [r3]             ; file start LBA
+    addi r3, r3, 4
+    ldw  r12, [r3]             ; byte length
+    jz   r12, run_not_found
+    addi r12, r12, 511
+    movi r13, 512
+    divu r12, r12, r13         ; sector count
+    movi r13, 0x00040000
+
+run_load_sector:
+    movi r0, 0
+    mov  r1, r11
+    mov  r2, r13
+    call 0x00001008
+    jnz  r0, run_finish
+    addi r11, r11, 1
+    addi r13, r13, 512
+    subi r12, r12, 1
+    jnz  r12, run_load_sector
+
+    ; CALL gives the flat application a normal return path to Stage3.
+    call 0x00040000
+    jmp run_finish
+
+run_next_entry:
+    addi r5, r5, 64
+    subi r6, r6, 1
+    subi r9, r9, 1
+    jnz  r6, run_scan_entry
+    addi r10, r10, 1
+    jmp  run_scan_sector
+
+run_not_found:
+    movi r0, 2
+    jmp run_finish
+
+run_bad_format:
+    movi r0, 3
+
+run_finish:
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  r11
+    pop  r10
+    pop  r9
+    pop  r8
+    ret
+
+; ---------------------------------------------------------------------------
+; t32_disk_list -- print the names in the T32D directory.
+;
+; Return r0: 0 success, 1 disk read error, 3 invalid T32D directory contract.
+; Preserves r8-r14 for the C ABI.
+.global t32_disk_list
+.extern putchar
+t32_disk_list:
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+
+    movi r0, 0
+    movi r1, 0
+    movi r2, 0x00003000
+    call 0x00001008
+    jnz  r0, list_finish
+    movi r3, 0x00003000
+    ldw  r1, [r3]
+    movi r2, 0x44323354
+    xor  r1, r1, r2
+    jnz  r1, list_bad_format
+
+    movi r3, 0x00003010
+    ldw  r10, [r3]             ; directory LBA
+    addi r3, r3, 4
+    ldw  r9, [r3]              ; directory entry count
+    movi r2, 32
+    xor  r1, r9, r2
+    jnz  r1, list_bad_format
+    addi r3, r3, 4
+    ldw  r1, [r3]              ; directory entry size
+    movi r2, 64
+    xor  r1, r1, r2
+    jnz  r1, list_bad_format
+
+list_sector:
+    jz   r9, list_success
+    movi r0, 0
+    mov  r1, r10
+    movi r2, 0x00003000
+    call 0x00001008
+    jnz  r0, list_finish
+    movi r11, 0x00003000
+    movi r12, 8
+
+list_entry:
+    jz   r9, list_success
+    ldb  r1, [r11]
+    jz   r1, list_next_entry
+    movi r13, 0
+
+list_name:
+    add  r3, r11, r13
+    ldb  r0, [r3]
+    jz   r0, list_newline
+    call putchar
+    addi r13, r13, 1
+    movi r3, 32
+    xor  r3, r13, r3
+    jnz  r3, list_name
+
+list_newline:
+    movi r0, 10
+    call putchar
+
+list_next_entry:
+    addi r11, r11, 64
+    subi r12, r12, 1
+    subi r9, r9, 1
+    jnz  r12, list_entry
+    addi r10, r10, 1
+    jmp  list_sector
+
+list_success:
+    movi r0, 0
+    jmp list_finish
+
+list_bad_format:
+    movi r0, 3
+
+list_finish:
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  r11
+    pop  r10
+    pop  r9
+    pop  r8
+    ret
+
 print_string:
     ldb  r1, [r0]
     jz   r1, print_string_done
@@ -111,7 +337,7 @@ print_string_done:
     ret
 
 msg_banner:
-    .ascii "T32 C STAGE3 0.0.13"
+    .ascii "T32 C STAGE3 0.0.15"
     .byte 0
 msg_loaded:
     .ascii "NEXT.BIN interactive monitor"

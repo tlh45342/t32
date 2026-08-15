@@ -1,4 +1,4 @@
-# libt32 0.0.7
+# libt32 0.0.8
 
 `libt32` is the ABI 0.1-conforming T32 static runtime library.
 
@@ -73,3 +73,12 @@ code and keeps console state in guest memory.
 The regression suite includes a console-scroll program that deliberately emits
 enough lines to cross the bottom of the framebuffer and verifies that execution
 halts normally without an out-of-range MMIO write.
+
+
+## I/O milestone: shared console cursor
+
+libt32 0.0.8 moves the guest-side text cursor to the fixed shared RAM word
+`0x00002F00`. Separately linked programs now continue the same console stream
+instead of each starting from a private cursor embedded in its own `.data`
+section. A zero cursor initializes to the historical Stage3 starting position
+`0x90000500`.

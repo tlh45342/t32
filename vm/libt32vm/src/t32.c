@@ -28,6 +28,8 @@ struct t32_machine {
     uint32_t registers[T32_REGISTER_COUNT];
     uint32_t pc;
     t32_flags_t flags;
+    uint32_t control;
+    uint32_t vbr;
 
     uint8_t *memory;
     size_t memory_size;
@@ -591,6 +593,75 @@ static bool stack_pop(t32_machine_t *machine, uint32_t *value)
     return true;
 }
 
+static uint32_t status_pack(const t32_machine_t *machine)
+{
+    uint32_t value = 0;
+
+    if (machine->flags.carry)
+        value |= T32_STATUS_C;
+    if (machine->flags.zero)
+        value |= T32_STATUS_Z;
+    if (machine->flags.negative)
+        value |= T32_STATUS_N;
+    if (machine->flags.overflow)
+        value |= T32_STATUS_V;
+    return value;
+}
+
+static void status_unpack(t32_machine_t *machine, uint32_t value)
+{
+    value &= T32_STATUS_WRITABLE_MASK;
+    machine->flags.carry = (value & T32_STATUS_C) != 0;
+    machine->flags.zero = (value & T32_STATUS_Z) != 0;
+    machine->flags.negative = (value & T32_STATUS_N) != 0;
+    machine->flags.overflow = (value & T32_STATUS_V) != 0;
+}
+
+static bool exception_push_frame(t32_machine_t *machine, uint32_t return_pc)
+{
+    uint32_t sp = machine->registers[T32_STACK_POINTER];
+    uint32_t new_sp;
+
+    if (sp < T32_EXCEPTION_FRAME_SIZE)
+        return false;
+    new_sp = sp - T32_EXCEPTION_FRAME_SIZE;
+    if (!ram_range_valid(machine, new_sp, T32_EXCEPTION_FRAME_SIZE))
+        return false;
+
+    if (!store_u32(machine, new_sp + T32_EXCEPTION_FRAME_CONTROL_OFFSET,
+                   machine->control & T32_CONTROL_WRITABLE_MASK) ||
+        !store_u32(machine, new_sp + T32_EXCEPTION_FRAME_STATUS_OFFSET,
+                   status_pack(machine)) ||
+        !store_u32(machine, new_sp + T32_EXCEPTION_FRAME_PC_OFFSET, return_pc))
+        return false;
+
+    machine->registers[T32_STACK_POINTER] = new_sp;
+    return true;
+}
+
+static bool exception_pop_frame(t32_machine_t *machine)
+{
+    uint32_t sp = machine->registers[T32_STACK_POINTER];
+    uint32_t saved_control;
+    uint32_t saved_status;
+    uint32_t saved_pc;
+
+    if (!ram_range_valid(machine, sp, T32_EXCEPTION_FRAME_SIZE))
+        return false;
+    if (!fetch_u32(machine, sp + T32_EXCEPTION_FRAME_CONTROL_OFFSET,
+                   &saved_control) ||
+        !fetch_u32(machine, sp + T32_EXCEPTION_FRAME_STATUS_OFFSET,
+                   &saved_status) ||
+        !fetch_u32(machine, sp + T32_EXCEPTION_FRAME_PC_OFFSET, &saved_pc))
+        return false;
+
+    machine->control = saved_control & T32_CONTROL_WRITABLE_MASK;
+    status_unpack(machine, saved_status);
+    machine->pc = saved_pc;
+    machine->registers[T32_STACK_POINTER] = sp + T32_EXCEPTION_FRAME_SIZE;
+    return true;
+}
+
 const char *t32_opcode_name(uint8_t opcode)
 {
     switch (opcode) {
@@ -599,6 +670,9 @@ const char *t32_opcode_name(uint8_t opcode)
     case T32_OPCODE_TRAP: return "TRAP";
     case T32_OPCODE_IRET: return "IRET";
     case T32_OPCODE_CPUID: return "CPUID";
+    case T32_OPCODE_MRS: return "MRS";
+    case T32_OPCODE_MSR: return "MSR";
+    case T32_OPCODE_SVC: return "SVC";
     case T32_OPCODE_MOV: return "MOV";
     case T32_OPCODE_MOVI: return "MOVI";
     case T32_OPCODE_LDB: return "LDB";
@@ -673,6 +747,8 @@ void t32_reset(t32_machine_t *machine)
         return;
     memset(machine->registers, 0, sizeof(machine->registers));
     memset(&machine->flags, 0, sizeof(machine->flags));
+    machine->control = 0;
+    machine->vbr = 0;
     memset(machine->video_memory, ' ', sizeof(machine->video_memory));
     machine->video_dirty = true;
     machine->disk_lba = 0;
@@ -964,6 +1040,7 @@ static bool instruction_encoding_mask(uint8_t opcode, uint32_t *mask)
     case T32_OPCODE_NOP:
     case T32_OPCODE_TRAP:
     case T32_OPCODE_IRET:
+    case T32_OPCODE_SVC:
     case T32_OPCODE_JMP:
     case T32_OPCODE_RET:
     case T32_OPCODE_CALL:
@@ -983,6 +1060,8 @@ static bool instruction_encoding_mask(uint8_t opcode, uint32_t *mask)
         allowed = 0xff0f0000u; /* opcode + ra */
         break;
 
+    case T32_OPCODE_MRS:
+    case T32_OPCODE_MSR:
     case T32_OPCODE_MOV:
     case T32_OPCODE_LDB:
     case T32_OPCODE_LDH:
@@ -1089,13 +1168,56 @@ t32_step_result_t t32_step(t32_machine_t *machine)
         return T32_STEP_HALTED;
 
     case T32_OPCODE_IRET:
-        if (!stack_pop(machine, &machine->pc))
-            return memory_fault(machine, "IRET stack read",
+        if (!exception_pop_frame(machine))
+            return memory_fault(machine, "IRET exception frame read",
                                 machine->registers[T32_STACK_POINTER]);
+        break;
+
+    case T32_OPCODE_SVC:
+        if (!exception_push_frame(machine, machine->pc))
+            return memory_fault(machine, "SVC exception frame write",
+                                machine->registers[T32_STACK_POINTER]);
+        machine->control &= ~T32_CONTROL_IE;
+        machine->pc = machine->vbr + T32_SVC_VECTOR_OFFSET;
         break;
 
     case T32_OPCODE_CPUID:
         machine->registers[rd] = T32_CPUID_VALUE;
+        break;
+
+    case T32_OPCODE_MRS:
+        if (ra == T32_SYSREG_STATUS) {
+            machine->registers[rd] = status_pack(machine);
+        } else if (ra == T32_SYSREG_CONTROL) {
+            machine->registers[rd] = machine->control &
+                                     T32_CONTROL_WRITABLE_MASK;
+        } else if (ra == T32_SYSREG_VBR) {
+            machine->registers[rd] = machine->vbr;
+        } else {
+            char reason[128];
+            snprintf(reason, sizeof(reason),
+                     "MRS unknown special register %u", ra);
+            set_fault(machine, reason);
+            return T32_STEP_FAULT;
+        }
+        break;
+
+    case T32_OPCODE_MSR:
+        if (rd == T32_SYSREG_STATUS) {
+            status_unpack(machine, machine->registers[ra]);
+        } else if (rd == T32_SYSREG_CONTROL) {
+            machine->control = machine->registers[ra] &
+                               T32_CONTROL_WRITABLE_MASK;
+        } else if (rd == T32_SYSREG_VBR) {
+            machine->vbr = machine->registers[ra] &
+                           ~(T32_VBR_ALIGNMENT - UINT32_C(1));
+        } else {
+            char reason[128];
+            snprintf(reason, sizeof(reason),
+                     "MSR unknown special register %u", rd);
+            set_fault(machine, reason);
+            return T32_STEP_FAULT;
+        }
         break;
 
     case T32_OPCODE_MOV:

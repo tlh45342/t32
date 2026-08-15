@@ -1,48 +1,36 @@
-# T32 crt0 0.0.1
+# T32 crt0 0.0.2
 
-`crt0.o` is the first T32 C runtime startup object.
+`crt0.o` is the default startup object for normal T32 C applications.
 
-It defines the ABI 0.1 entry symbol `_start`, establishes the initial stack,
-calls an external `main`, and halts with `main`'s return value still in `r0`.
-
-## Runtime path
+The current flat-application ABI is intentionally small:
 
 ```text
-_start
-  -> r15 = 0x0000F000
-  -> call main
-  -> r0 contains main result
-  -> HALT
+Stage3 CALL 0x00040000
+        -> _start (crt0.o)
+        -> main()
+        -> r0 contains main result
+        -> RET
+        -> Stage3 loader
 ```
 
-## Build contract
+`t32-cc` links `crt0.o` first at the fixed application origin `0x00040000`
+unless `-nostartfiles` or `-nostdlib` is supplied.
+
+## Build and install
 
 ```text
 make
 make test
 make install
-make clean
 ```
 
-The repository-local object is:
+The repository-local object is `build/crt0.o`. Installation places it under
+`$HOME/.local/lib/t32/crt0.o` (or `%USERPROFILE%\.local\lib\t32\crt0.o` on
+Windows).
 
-```text
-build/crt0.o
-```
+## Current scope
 
-Installation places it under:
-
-```text
-~/.local/lib/t32/crt0.o
-```
-
-On Windows this is normally:
-
-```text
-C:\Users\<user>\.local\lib\t32\crt0.o
-```
-
-## Scope
-
-Version 0.0.1 deliberately does not initialize `.bss`, copy `.data`, construct
-`argc`/`argv`, or call an exit service. Those belong to later runtime stages.
+crt0 deliberately does not initialize `.bss`, copy `.data`, construct
+`argc`/`argv`, or invoke an SVC exit service yet. The Stage3 loader provides
+the active stack and calls the application. A future SVC application-exit ABI
+can replace the current return-to-loader contract without changing `main()`.

@@ -11,6 +11,8 @@ BUILD = ROOT / "build"
 CRT0 = BUILD / "crt0.o"
 MAIN_SOURCE = ROOT / "tests" / "main.s"
 MAIN_OBJECT = BUILD / "tests" / "main.o"
+CALLER_SOURCE = ROOT / "tests" / "caller.s"
+CALLER = BUILD / "tests" / "caller.bin"
 PROGRAM = BUILD / "tests" / "crt0-main.bin"
 MAP = BUILD / "tests" / "crt0-main.map"
 
@@ -61,8 +63,8 @@ def register_value(output: str, register: int) -> int | None:
 def link_program() -> subprocess.CompletedProcess[str]:
     linker = tool("t32-ld")
     candidates = [
-        [linker, "-o", str(PROGRAM), "-Map", str(MAP), str(CRT0), str(MAIN_OBJECT)],
-        [linker, str(CRT0), str(MAIN_OBJECT), "-o", str(PROGRAM), "-Map", str(MAP)],
+        [linker, "-Ttext", "0x00040000", "-o", str(PROGRAM), "-Map", str(MAP), str(CRT0), str(MAIN_OBJECT)],
+        [linker, "-Ttext", "0x00040000", str(CRT0), str(MAIN_OBJECT), "-o", str(PROGRAM), "-Map", str(MAP)],
     ]
 
     last: subprocess.CompletedProcess[str] | None = None
@@ -80,7 +82,8 @@ def link_program() -> subprocess.CompletedProcess[str]:
 def run_linked_program() -> subprocess.CompletedProcess[str]:
     monitor_script = "\n".join([
         "reset",
-        f"load {PROGRAM} 0x00001000",
+        f"load {CALLER} 0x00001000",
+        f"load {PROGRAM} 0x00040000",
         "set pc 0x00001000",
         "run",
         "regs",
@@ -106,6 +109,12 @@ def main() -> int:
         assembled.stdout,
     )
 
+    caller = run([
+        tool("t32-as"), "-f", "bin", str(CALLER_SOURCE), "-o", str(CALLER)
+    ])
+    require(caller.returncode == 0 and CALLER.exists(),
+            "Stage3-style caller trampoline assembled", caller.stdout)
+
     inspected = run([tool("t32-nm"), str(CRT0)])
     require(inspected.returncode == 0, "crt0.o inspected", inspected.stdout)
     require(re.search(r"\b_start\b", inspected.stdout) is not None,
@@ -125,9 +134,9 @@ def main() -> int:
     executed = run_linked_program()
     require(executed.returncode == 0, "linked program executed", executed.stdout)
     require(re.search(r"\bstate\s*=\s*halted\b", executed.stdout, re.IGNORECASE) is not None,
-            "machine halted", executed.stdout)
+            "caller trampoline halted after application return", executed.stdout)
     require(re.search(r"\breason\s*=\s*HALT instruction\b", executed.stdout, re.IGNORECASE) is not None,
-            "HALT instruction reached", executed.stdout)
+            "caller HALT instruction reached", executed.stdout)
 
     r0 = register_value(executed.stdout, 0)
     require(r0 == 5, "main return value remains in r0", executed.stdout)
@@ -135,7 +144,7 @@ def main() -> int:
     r15 = register_value(executed.stdout, 15)
     require(r15 == 0x0000F000, "stack pointer restored", executed.stdout)
 
-    print("crt0: PASS (13/13 cases)")
+    print("crt0: PASS (14/14 cases)")
     return 0
 
 

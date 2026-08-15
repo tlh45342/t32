@@ -10,6 +10,33 @@
 #define T32_REGISTER_COUNT 16u
 #define T32_DEFAULT_MEMORY_SIZE (1024u * 1024u)
 
+/* Architected special-register selectors for MRS/MSR. */
+#define T32_SYSREG_STATUS  UINT32_C(0)
+#define T32_SYSREG_CONTROL UINT32_C(1)
+#define T32_SYSREG_VBR     UINT32_C(2)
+
+/* STATUS v0.1: packed arithmetic flags. Reserved bits read as zero. */
+#define T32_STATUS_C UINT32_C(0x00000001)
+#define T32_STATUS_Z UINT32_C(0x00000002)
+#define T32_STATUS_N UINT32_C(0x00000004)
+#define T32_STATUS_V UINT32_C(0x00000008)
+#define T32_STATUS_WRITABLE_MASK \
+    (T32_STATUS_C | T32_STATUS_Z | T32_STATUS_N | T32_STATUS_V)
+
+/* CONTROL v0.1: bit 0 is the future IRQ-enable state. */
+#define T32_CONTROL_IE UINT32_C(0x00000001)
+#define T32_CONTROL_WRITABLE_MASK T32_CONTROL_IE
+
+/* VBR v0.1: SVC transfers control to VBR + 0x00. */
+#define T32_VBR_ALIGNMENT UINT32_C(4)
+#define T32_SVC_VECTOR_OFFSET UINT32_C(0x00000000)
+
+/* Hardware exception frame at the post-entry stack pointer. */
+#define T32_EXCEPTION_FRAME_CONTROL_OFFSET UINT32_C(0)
+#define T32_EXCEPTION_FRAME_STATUS_OFFSET  UINT32_C(4)
+#define T32_EXCEPTION_FRAME_PC_OFFSET      UINT32_C(8)
+#define T32_EXCEPTION_FRAME_SIZE           UINT32_C(12)
+
 #define T32_VIDEO_BASE UINT32_C(0x90000000)
 #define T32_VIDEO_COLUMNS 80u
 #define T32_VIDEO_ROWS 25u

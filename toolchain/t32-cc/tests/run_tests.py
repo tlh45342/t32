@@ -13,6 +13,8 @@ CASES = ROOT / "cases"
 EXPECTED = ROOT / "expected"
 BUILD = ROOT / "build"
 PASS_COUNT = 0
+DRIVER_STUB_SOURCE = ROOT / "driver_stub.s"
+DRIVER_STUB = BUILD / "driver_stub.bin"
 
 
 def run(cmd, env=None, input_text=None):
@@ -48,7 +50,8 @@ def execute(binary):
     script = "\n".join(
         [
             "reset",
-            f"load {binary} 0x00001000",
+            f"load {DRIVER_STUB} 0x00001000",
+            f"load {binary} 0x00040000",
             "set pc 0x00001000",
             "run",
             "regs",
@@ -112,11 +115,34 @@ def main():
     shutil.rmtree(BUILD, ignore_errors=True)
     BUILD.mkdir(parents=True)
 
-    print("Running t32-cc 0.25.2 string-literal terminator regression tests...")
+    print("Running t32-cc 0.26.0 compiler-driver and regression tests...")
 
     version = run([str(cc), "--version"])
     req(version.returncode == 0, "--version exits successfully", version.stderr)
-    req("t32-cc 0.25.2" in version.stdout, "--version reports 0.25.2", version.stdout)
+    req("t32-cc 0.26.0" in version.stdout, "--version reports 0.26.0", version.stdout)
+
+    stub = run(["t32-as", "-f", "bin", str(DRIVER_STUB_SOURCE), "-o", str(DRIVER_STUB)])
+    req(stub.returncode == 0 and DRIVER_STUB.exists(), "application caller trampoline assembles", stub.stderr)
+
+    help_result = run([str(cc), "--help"])
+    req(help_result.returncode == 0, "--help exits successfully", help_result.stderr)
+    req("-nostartfiles" in help_result.stdout, "--help documents -nostartfiles", help_result.stdout)
+    req("-nodefaultlibs" in help_result.stdout, "--help documents -nodefaultlibs", help_result.stdout)
+    req("-nostdlib" in help_result.stdout, "--help documents -nostdlib", help_result.stdout)
+
+    bare = CASES / "return_42.c"
+    for flag, should_have_crt, should_have_lib in [
+        ("-nostartfiles", False, True),
+        ("-nodefaultlibs", True, False),
+        ("-nostdlib", False, False),
+    ]:
+        out = BUILD / (flag[1:] + ".bin")
+        result = run([str(cc), "-v", flag, str(bare), "-o", str(out)])
+        combined = result.stdout + result.stderr
+        req(result.returncode == 0 and out.exists(), f"{flag} link succeeds", combined)
+        req(("crt0.o" in combined) == should_have_crt, f"{flag} startup selection is correct", combined)
+        req(("libt32.a" in combined) == should_have_lib, f"{flag} default-library selection is correct", combined)
+        req("-Ttext 0x00040000" in combined, f"{flag} preserves fixed application origin", combined)
 
     # Preserve earlier compiler milestones exactly.
     compare_assembly(cc, "return_42", "constant return")

@@ -10,7 +10,12 @@
 ;   rows        25
 ;   end         0x900007D0 (one byte past framebuffer)
 ;
-; The library-owned cursor is always kept inside the framebuffer.
+; Console cursor state is shared at guest RAM 0x00002F00.  This lets separately
+; linked programs (Stage3 and fixed-slot applications) continue at the same
+; visible cursor rather than each carrying a private stale cursor in .data.
+; A zero cursor initializes to row 16 (0x90000500), preserving the historical
+; Stage3 starting location.
+;
 ; LF advances to column 0 of the next row.
 ; CR returns to column 0 of the current row.
 ; Ordinary output wraps naturally at 80 columns.
@@ -21,9 +26,13 @@
 
 putchar:
     mov  r6, r0
-    movi r4, t32_putchar_cursor
+    movi r4, 0x00002F00
     ldw  r5, [r4]
+    jnz  r5, putchar_cursor_ready
+    movi r5, 0x90000500
+    stw  r5, [r4]
 
+putchar_cursor_ready:
     ; BS (8): move left one cell, erase it, and leave cursor there.
     movi r1, 8
     xor  r1, r6, r1
@@ -115,7 +124,3 @@ putchar_scroll_clear:
     ; Cursor rests at column zero of the final row.
     movi r5, 0x90000780
     jmp  putchar_store_cursor
-
-.section .data
-t32_putchar_cursor:
-    .word 0x90000500

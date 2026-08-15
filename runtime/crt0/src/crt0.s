@@ -1,29 +1,19 @@
 ;
 ; T32 C runtime startup
 ;
-; ABI 0.1 entry point for standalone flat-binary programs.
+; ABI 0.1 startup for normal Stage3-loaded flat-binary applications.
 ;
-; Entry:
-;     Machine state is otherwise unspecified.
+; The T32 application loader enters this image with CALL.  Therefore the
+; caller's stack already contains the return PC.  crt0 must preserve that
+; stack, call main(), and RET so execution returns to the loader.
 ;
-; Actions:
-;     Establish r15 as the initial stack pointer.
-;     Call the externally supplied main function.
-;     Preserve main's return value in r0.
-;     Halt the machine.
-;
-; Exit:
-;     r0  = main return value
-;     r15 = STACK_TOP
+; The normal compiler driver links this object first at 0x00040000.
 ;
 
 .section .text
 .global _start
 .extern main
 
-.equ STACK_TOP, 0x0000F000
-
 _start:
-    movi r15, STACK_TOP
     call main
-    halt
+    ret

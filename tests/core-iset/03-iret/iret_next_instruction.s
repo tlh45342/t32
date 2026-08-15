@@ -2,7 +2,11 @@
 movi r15, 0x3000
 movi r0, target
 push r0
+movi r1, 0
+push r1
+movi r2, 0
+push r2
 iret
 target:
-movi r1, 42
+movi r3, 42
 halt

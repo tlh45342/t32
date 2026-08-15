@@ -81,6 +81,8 @@ typedef struct {
     const char *output_path;
     output_mode_t mode;
     int verbose;
+    int no_startfiles;
+    int no_defaultlibs;
 } options_t;
 
 static void print_usage(FILE *stream, const char *program_name)
@@ -100,6 +102,9 @@ static void print_usage(FILE *stream, const char *program_name)
         "  -c                 Compile to relocatable object and stop\n"
         "  -o FILE            Write output to FILE\n"
         "  -v, --verbose      Show compiler phases and invoked tools\n"
+        "  -nostartfiles      Do not link the default crt0.o startup object\n"
+        "  -nodefaultlibs     Do not link the default libt32.a runtime library\n"
+        "  -nostdlib          Do not link crt0.o or libt32.a\n"
         "      --version      Show version\n"
         "  -h, --help         Show this help\n",
         program_name);
@@ -150,6 +155,13 @@ static int parse_options(int argc, char **argv, options_t *options,
             saw_S = 1; options->mode = MODE_ASSEMBLY;
         } else if (strcmp(argument, "-c") == 0) {
             saw_c = 1; options->mode = MODE_OBJECT;
+        } else if (strcmp(argument, "-nostartfiles") == 0) {
+            options->no_startfiles = 1;
+        } else if (strcmp(argument, "-nodefaultlibs") == 0) {
+            options->no_defaultlibs = 1;
+        } else if (strcmp(argument, "-nostdlib") == 0) {
+            options->no_startfiles = 1;
+            options->no_defaultlibs = 1;
         } else if (strcmp(argument, "-o") == 0 || strcmp(argument, "--output") == 0) {
             if (++index >= argc) { fprintf(stderr, "t32-cc: missing argument for %s\n", argument); return 0; }
             options->output_path = argv[index];
@@ -3450,25 +3462,77 @@ static int assemble_object(const char *assembly, const char *object, int verbose
     return 1;
 }
 
-static int link_program(const char *object, const char *output, int verbose)
+#define T32_DEFAULT_APP_ORIGIN "0x00040000"
+
+static int file_exists(const char *path)
+{
+    FILE *probe = fopen(path, "rb");
+    if (!probe) return 0;
+    fclose(probe);
+    return 1;
+}
+
+static int link_program(const char *object, const char *output,
+                        const options_t *options)
 {
     char prefix[1024], crt0[1400], library[1400], command[8192];
-    FILE *probe;
-    if (!get_prefix(prefix, sizeof(prefix))) {
-        fprintf(stderr, "t32-cc: cannot determine T32 installation prefix\n"); return 0;
+    size_t used;
+
+    crt0[0] = '\0';
+    library[0] = '\0';
+
+    if (!options->no_startfiles || !options->no_defaultlibs) {
+        if (!get_prefix(prefix, sizeof(prefix))) {
+            fprintf(stderr, "t32-cc: cannot determine T32 installation prefix\n");
+            return 0;
+        }
     }
-    snprintf(crt0, sizeof(crt0), "%s%clib%ct32%ccrt0.o", prefix, PATH_SEP, PATH_SEP, PATH_SEP);
-    snprintf(library, sizeof(library), "%s%clib%ct32%clibt32.a", prefix, PATH_SEP, PATH_SEP, PATH_SEP);
-    probe = fopen(crt0, "rb");
-    if (!probe) { fprintf(stderr, "t32-cc: missing startup object: %s\n", crt0); return 0; }
-    fclose(probe);
-    probe = fopen(library, "rb");
-    if (!probe) { fprintf(stderr, "t32-cc: missing runtime library: %s\n", library); return 0; }
-    fclose(probe);
-    snprintf(command, sizeof(command), "t32-ld \"%s\" \"%s\" \"%s\" -o \"%s\"",
-             crt0, object, library, output);
-    if (!run_command(command, verbose)) {
-        fprintf(stderr, "t32-cc: linker failed\n"); remove_file_quietly(output); return 0;
+
+    if (!options->no_startfiles) {
+        snprintf(crt0, sizeof(crt0), "%s%clib%ct32%ccrt0.o",
+                 prefix, PATH_SEP, PATH_SEP, PATH_SEP);
+        if (!file_exists(crt0)) {
+            fprintf(stderr, "t32-cc: missing startup object: %s\n", crt0);
+            return 0;
+        }
+    }
+
+    if (!options->no_defaultlibs) {
+        snprintf(library, sizeof(library), "%s%clib%ct32%clibt32.a",
+                 prefix, PATH_SEP, PATH_SEP, PATH_SEP);
+        if (!file_exists(library)) {
+            fprintf(stderr, "t32-cc: missing runtime library: %s\n", library);
+            return 0;
+        }
+    }
+
+    used = (size_t)snprintf(command, sizeof(command),
+                            "t32-ld -Ttext %s", T32_DEFAULT_APP_ORIGIN);
+    if (used >= sizeof(command)) return 0;
+
+    if (!options->no_startfiles)
+        used += (size_t)snprintf(command + used, sizeof(command) - used,
+                                 " \"%s\"", crt0);
+
+    used += (size_t)snprintf(command + used, sizeof(command) - used,
+                             " \"%s\"", object);
+
+    if (!options->no_defaultlibs)
+        used += (size_t)snprintf(command + used, sizeof(command) - used,
+                                 " \"%s\"", library);
+
+    if (used >= sizeof(command)) {
+        fprintf(stderr, "t32-cc: linker command is too long\n");
+        return 0;
+    }
+
+    snprintf(command + used, sizeof(command) - used,
+             " -o \"%s\"", output);
+
+    if (!run_command(command, options->verbose)) {
+        fprintf(stderr, "t32-cc: linker failed\n");
+        remove_file_quietly(output);
+        return 0;
     }
     return 1;
 }
@@ -3514,7 +3578,7 @@ int main(int argc, char **argv)
 
     if (!assemble_object(assembly_path, object_path, options.verbose)) goto done;
     if (options.mode == MODE_OBJECT) { success = 1; goto done; }
-    if (!link_program(object_path, options.output_path, options.verbose)) goto done;
+    if (!link_program(object_path, options.output_path, &options)) goto done;
     success = 1;
 
 done:

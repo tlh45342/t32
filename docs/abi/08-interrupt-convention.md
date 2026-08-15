@@ -2,54 +2,41 @@
 
 ## 1. Purpose
 
-The interrupt ABI defines the state visible to an interrupt handler and the state that must be restored before `IRET`.
+The interrupt ABI builds on the same hardware exception frame introduced for
+SVC.
 
-## 2. Required preservation
+## 2. Hardware frame
 
-A transparent interrupt must not change the interrupted program's observable register state unless the architecture explicitly defines otherwise.
-
-The interrupt entry path must preserve enough state to restore:
-
-- program counter;
-- status or condition state, when present;
-- `r0-r15`;
-- interrupt-enable state;
-- exception cause information needed by the handler.
-
-## 3. Handler model
-
-Conceptually:
+The current common exception frame is 12 bytes on the active `r15` stack:
 
 ```text
-interrupt accepted
-        ↓
-machine or entry stub saves state
-        ↓
-handler executes
-        ↓
-state restored
-        ↓
-IRET
+SP+0   saved CONTROL
+SP+4   saved STATUS
+SP+8   saved return PC
 ```
 
-## 4. Interrupt stack
+`IRET` restores those three fields and restores `r15`.
 
-The platform must define whether interrupts use:
+## 3. General registers
 
-- the current program stack;
-- a dedicated interrupt stack;
-- a privilege-level stack.
+Hardware does not automatically save `r0-r14`. A transparent interrupt entry
+stub must preserve every general register it modifies and must restore the
+interrupted program's observable state before `IRET`.
 
-Version 0.1 does not require one choice, but every platform must document it.
+## 4. Interrupt enable
 
-## 5. Nested interrupts
+`CONTROL.IE` is the architected interrupt-enable bit. Common exception entry
+clears the live IE bit after saving CONTROL. `IRET` restores the saved value.
+Nested interrupts are not required by ABI v0.1.
 
-Nested interrupts are not required by ABI 0.1.
+## 5. Vectoring
 
-A handler may begin with interrupts disabled.
+`VBR` now exists and SVC uses `VBR + 0x00`. IRQ vector offsets and external IRQ
+delivery are intentionally left for the timer/IRQ milestone rather than being
+invented in advance.
 
 ## 6. C handlers
 
-A future C interrupt-handler attribute may generate the required save/restore sequence automatically.
-
-Ordinary C functions are not interrupt handlers unless wrapped by a conforming entry stub.
+A future C interrupt-handler attribute may generate the software save/restore
+stub automatically. Ordinary C functions are not interrupt handlers unless
+wrapped by a conforming entry stub.

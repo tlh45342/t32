@@ -46,7 +46,8 @@ RUNTIME_DIRS := \
 FIRMWARE_DIRS := \
 	firmware/bios \
 	firmware/boot \
-	firmware/stage3
+	firmware/stage3 \
+	firmware/apps/hello
 
 TOOLS_DIRS := \
 	tools/t32-disk
