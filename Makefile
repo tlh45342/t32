@@ -2,7 +2,7 @@
 .DEFAULT_GOAL := all
 
 ifeq ($(OS),Windows_NT)
-PYTHON ?= python
+PYTHON := python
 EXEEXT := .exe
 else
 PYTHON ?= python3
