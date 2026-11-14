@@ -697,6 +697,7 @@ typedef struct {
     uint32_t storage_size;
     int is_struct;
     int struct_index;
+    type_id canonical_type; /* C-01D: canonical type of this declaration */
     expression_t initializer;
 } local_t;
 
@@ -774,6 +775,9 @@ typedef struct {
     size_t external_count;
     size_t external_capacity;
     int main_index;
+    type_table *types; /* owns canonical types for this translation unit */
+    symbol_table *symbols; /* root and lexical declaration namespaces */
+    type_id legacy_struct_types[MAX_STRUCTS];
 } translation_unit_t;
 
 static int grow_array(void **items, size_t *capacity, size_t count, size_t item_size)
@@ -805,6 +809,8 @@ static void free_translation_unit(translation_unit_t *unit)
     }
     free(unit->functions);
     free(unit->externals);
+    symbols_destroy(unit->symbols);
+    type_table_destroy(unit->types);
     memset(unit, 0, sizeof(*unit));
     unit->main_index = -1;
 }
@@ -2105,7 +2111,7 @@ static int parse_external_declaration(
     return 1;
 }
 
-static int parse_struct_definition(parser_t *parser)
+static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
 {
     struct_def_t *def;
     token_t name;
@@ -2206,6 +2212,28 @@ static int parse_struct_definition(parser_t *parser)
         return 0;
 
     def->size = (offset + 3u) & ~3u;
+    {
+        type_id tag = type_tag(unit->types, TYPE_STRUCT, def->name);
+        const char *names[MAX_STRUCT_MEMBERS];
+        type_id members[MAX_STRUCT_MEMBERS];
+        size_t j;
+        if (!tag || symbols_bind_tag(unit->symbols, def->name,
+                                     TYPE_STRUCT, tag) != SYMBOL_OK) {
+            parser_error(parser, "cannot register canonical struct tag");
+            return 0;
+        }
+        for (j = 0; j < def->member_count; ++j) {
+            names[j] = def->members[j].name;
+            members[j] = type_builtin(unit->types,
+                         def->members[j].is_char ? TYPE_CHAR : TYPE_INT);
+        }
+        if (type_define_tag(unit->types, tag, names, members,
+                            def->member_count) != TYPE_OK) {
+            parser_error(parser, "cannot construct canonical struct layout");
+            return 0;
+        }
+        unit->legacy_struct_types[struct_def_count] = tag;
+    }
     struct_def_count++;
     return 1;
 }
@@ -2273,13 +2301,58 @@ static int validate_canonical_function_signature(parser_t *parser)
     return !parser->failed;
 }
 
-static int parse_function(parser_t *parser, program_t *program)
+/*
+ * Mirror legacy declarations into the translation-unit-owned canonical
+ * type graph. The legacy code generator remains the ABI authority until
+ * the declaration migration has been verified end-to-end.
+ */
+static int register_canonical_local(parser_t *parser,
+                                    translation_unit_t *unit,
+                                    local_t *local)
+{
+    type_id type;
+    symbol_status status;
+    if (local->is_struct) {
+        if (local->struct_index < 0 ||
+            (size_t)local->struct_index >= struct_def_count) {
+            parser_error(parser, "invalid canonical struct declaration");
+            return 0;
+        }
+        type = unit->legacy_struct_types[local->struct_index];
+    } else {
+        type = type_builtin(unit->types,
+                            local->is_char ? TYPE_CHAR : TYPE_INT);
+    }
+    if (local->is_pointer)
+        type = type_pointer(unit->types, type);
+    if (local->is_array)
+        type = type_array(unit->types, type, local->array_length);
+    if (!type) {
+        parser_error(parser, "cannot construct canonical declaration type");
+        return 0;
+    }
+    status = symbols_bind(unit->symbols, local->name,
+                          SYMBOL_OBJECT, type, 0);
+    if (status != SYMBOL_OK) {
+        parser_error(parser, "duplicate or invalid scoped declaration");
+        return 0;
+    }
+    local->canonical_type = type;
+    return 1;
+}
+
+static int parse_function(parser_t *parser, translation_unit_t *unit,
+                          program_t *program)
 {
     token_t function_name;
     memset(program, 0, sizeof(*program));
     program->first_statement = -1;
 
     if (!validate_canonical_function_signature(parser)) return 0;
+    if (symbols_enter(unit->symbols) != SYMBOL_OK) {
+        parser_error(parser, "cannot enter canonical function scope");
+        return 0;
+    }
     if (!parser_expect_word(parser, "int")) return 0;
     if (parser->current.kind != TOK_IDENTIFIER) {
         parser_error(parser, "expected function name");
@@ -2363,6 +2436,7 @@ static int parse_function(parser_t *parser, program_t *program)
                 parameter->offset = program->frame_bytes;
                 parameter->storage_size = 4u;
             }
+            if (!register_canonical_local(parser, unit, parameter)) return 0;
             program->frame_bytes += 4u;
             program->parameter_count++;
             program->local_count++;
@@ -2464,6 +2538,7 @@ static int parse_function(parser_t *parser, program_t *program)
             local->has_initializer = 0;
         }
         if (!parser_expect_kind(parser, TOK_SEMICOLON, "';'")) return 0;
+        if (!register_canonical_local(parser, unit, local)) return 0;
         program->frame_bytes += local->storage_size;
         program->local_count++;
     }
@@ -2484,6 +2559,10 @@ static int parse_function(parser_t *parser, program_t *program)
         }
     }
     if (!parser_expect_kind(parser, TOK_RBRACE, "'}'")) return 0;
+    if (symbols_leave(unit->symbols) != SYMBOL_OK) {
+        parser_error(parser, "cannot leave canonical function scope");
+        return 0;
+    }
     return !parser->failed;
 }
 
@@ -2494,13 +2573,19 @@ static int parse_translation_unit(parser_t *parser, translation_unit_t *unit)
     memset(struct_defs, 0, sizeof(struct_defs));
     struct_def_count = 0;
     unit->main_index = -1;
+    unit->types = type_table_create();
+    unit->symbols = symbols_create();
+    if (!unit->types || !unit->symbols) {
+        parser_error(parser, "cannot allocate translation-unit type or symbol table");
+        return 0;
+    }
     parser_advance(parser);
 
     while (parser->current.kind != TOK_EOF) {
         program_t *function;
 
         if (token_is_identifier(&parser->current, "struct")) {
-            if (!parse_struct_definition(parser))
+            if (!parse_struct_definition(parser, unit))
                 return 0;
             continue;
         }
@@ -2517,10 +2602,25 @@ static int parse_translation_unit(parser_t *parser, translation_unit_t *unit)
             return 0;
         }
         function = &unit->functions[unit->function_count];
-        if (!parse_function(parser, function)) return 0;
+        if (!parse_function(parser, unit, function)) return 0;
         for (i = 0; i < unit->function_count; ++i) {
             if (strcmp(unit->functions[i].function_name, function->function_name) == 0) {
                 parser_error(parser, "duplicate function definition");
+                return 0;
+            }
+        }
+        {
+            type_id params[4];
+            type_id function_type;
+            for (i = 0; i < function->parameter_count; ++i)
+                params[i] = function->locals[i].canonical_type;
+            function_type = type_function(unit->types,
+                type_builtin(unit->types, TYPE_INT), params,
+                function->parameter_count, 0);
+            if (!function_type ||
+                symbols_bind(unit->symbols, function->function_name,
+                             SYMBOL_FUNCTION, function_type, 0) != SYMBOL_OK) {
+                parser_error(parser, "cannot register canonical function declaration");
                 return 0;
             }
         }
