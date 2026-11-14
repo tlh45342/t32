@@ -43,7 +43,7 @@ LDLIBS   ?=
 
 TARGET := $(PROJECT)$(EXEEXT)
 SOURCE := $(SRC_DIR)/t32-cc.c
-OBJECT := $(BUILD_DIR)/t32-cc.o $(BUILD_DIR)/preprocess.o
+OBJECT := $(BUILD_DIR)/t32-cc.o $(BUILD_DIR)/preprocess.o $(BUILD_DIR)/types.o
 
 all: $(TARGET)
 
@@ -60,7 +60,18 @@ $(BUILD_DIR)/preprocess.o: $(SRC_DIR)/preprocess.c $(SRC_DIR)/preprocess.h
 	@$(call MKDIR_P,$(BUILD_DIR))
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-test: $(TARGET)
+$(BUILD_DIR)/types.o: $(SRC_DIR)/types.c $(SRC_DIR)/types.h
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/test_types$(EXEEXT): $(TEST_DIR)/test_types.c $(SRC_DIR)/types.c $(SRC_DIR)/types.h
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(TEST_DIR)/test_types.c $(SRC_DIR)/types.c -o $@
+
+test-types: $(BUILD_DIR)/test_types$(EXEEXT)
+	./$(BUILD_DIR)/test_types$(EXEEXT)
+
+test: $(TARGET) test-types
 	$(PYTHON) $(TEST_DIR)/run_tests.py ./$(TARGET)
 	$(PYTHON) $(TEST_DIR)/test_preprocess.py ./$(TARGET)
 
@@ -98,4 +109,4 @@ show-config:
 	@echo Binary dir:  $(BINDIR)
 	@echo Python:      $(PYTHON)
 
-.PHONY: all test test-preprocess test-c01 install uninstall clean rebuild show-config
+.PHONY: all test test-types test-preprocess test-c01 install uninstall clean rebuild show-config
