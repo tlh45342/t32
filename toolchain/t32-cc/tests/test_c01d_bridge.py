@@ -13,6 +13,12 @@ cases = {
         "struct Pair { int x; };\n"
         "int get(struct Pair *p) { return p->x; }\n"
     ),
+    "char-and-int-locals": "int main(void) { char c; int x; return 0; }\n",
+    "canonical-array-storage": "int main(void) { char bytes[7]; int words[3]; return 0; }\n",
+    "canonical-struct-layout": (
+        "struct Layout { char a; int b; char c; };\n"
+        "int main(void) { struct Layout value; return 0; }\n"
+    ),
 }
 
 with tempfile.TemporaryDirectory(prefix="t32-c01d-") as directory:

@@ -2232,6 +2232,25 @@ static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
             parser_error(parser, "cannot construct canonical struct layout");
             return 0;
         }
+        {
+            size_t canonical_size = 0, canonical_align = 0;
+            if (type_layout(unit->types, tag, &canonical_size,
+                            &canonical_align) != TYPE_OK ||
+                canonical_size != def->size) {
+                parser_error(parser, "struct layout differs from canonical ABI");
+                return 0;
+            }
+            for (j = 0; j < def->member_count; ++j) {
+                size_t canonical_offset = 0;
+                if (type_member(unit->types, tag, j, NULL, NULL,
+                                &canonical_offset) != TYPE_OK ||
+                    canonical_offset != def->members[j].offset) {
+                    parser_error(parser, "struct member offset differs from canonical ABI");
+                    return 0;
+                }
+            }
+            (void)canonical_align;
+        }
         unit->legacy_struct_types[struct_def_count] = tag;
     }
     struct_def_count++;
@@ -2338,6 +2357,23 @@ static int register_canonical_local(parser_t *parser,
         return 0;
     }
     local->canonical_type = type;
+    {
+        size_t bytes = 0, alignment = 0;
+        size_t allocated;
+        if (type_layout(unit->types, type, &bytes, &alignment) != TYPE_OK ||
+            bytes > UINT32_MAX - 3u) {
+            parser_error(parser, "canonical local type has invalid storage size");
+            return 0;
+        }
+        /* The existing T32 stack allocator reserves full 32-bit slots. */
+        allocated = (bytes + 3u) & ~(size_t)3u;
+        if (allocated < 4u) allocated = 4u;
+        if (allocated != local->storage_size) {
+            parser_error(parser, "local storage differs from canonical ABI");
+            return 0;
+        }
+        (void)alignment;
+    }
     return 1;
 }
 

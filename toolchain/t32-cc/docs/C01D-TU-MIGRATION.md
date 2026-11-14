@@ -26,11 +26,24 @@ semantic representation, not yet the sole authority for storage layout
 or expression typing. This is an intentional, reviewable migration step.
 
 In particular, the legacy compiler's struct ABI/layout remains
-authoritative, even where it differs from the canonical layout rules.
+authoritative, but any discrepancy with canonical layout now causes an error.
 Nested block scopes, forward tags, typedef declarations, compatible
 extern redeclarations, enum/union parsing and complex source-level
 declarators are **not** enabled by this step. A future stage must
 reconcile ABI/layout before deleting legacy fields.
+
+## Canonical ABI layout checks
+
+The compiler now verifies that each legacy struct's size and every member
+offset agree with the canonical type layout. Every parameter and local
+declaration is checked against the canonical type's size, rounded to
+the current 32-bit stack-slot convention. Incomplete or oversized
+canonical types are rejected instead of entering code generation.
+These checks do not yet replace legacy frame allocation; they prevent
+silent disagreement while the remaining migration is underway.
+
+The source-level bridge regression now includes char/int locals, fixed
+char/int arrays, and padded structs, in addition to function signatures.
 
 ## Verification
 
