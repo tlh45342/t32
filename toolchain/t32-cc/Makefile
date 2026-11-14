@@ -43,7 +43,7 @@ LDLIBS   ?=
 
 TARGET := $(PROJECT)$(EXEEXT)
 SOURCE := $(SRC_DIR)/t32-cc.c
-OBJECT := $(BUILD_DIR)/t32-cc.o $(BUILD_DIR)/preprocess.o $(BUILD_DIR)/types.o
+OBJECT := $(BUILD_DIR)/t32-cc.o $(BUILD_DIR)/preprocess.o $(BUILD_DIR)/types.o $(BUILD_DIR)/symbols.o
 
 all: $(TARGET)
 
@@ -68,10 +68,21 @@ $(BUILD_DIR)/test_types$(EXEEXT): $(TEST_DIR)/test_types.c $(SRC_DIR)/types.c $(
 	@$(call MKDIR_P,$(BUILD_DIR))
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(TEST_DIR)/test_types.c $(SRC_DIR)/types.c -o $@
 
+$(BUILD_DIR)/symbols.o: $(SRC_DIR)/symbols.c $(SRC_DIR)/symbols.h $(SRC_DIR)/types.h
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/test_symbols$(EXEEXT): $(TEST_DIR)/test_symbols.c $(SRC_DIR)/symbols.c $(SRC_DIR)/symbols.h $(SRC_DIR)/types.c $(SRC_DIR)/types.h
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(TEST_DIR)/test_symbols.c $(SRC_DIR)/symbols.c $(SRC_DIR)/types.c -o $@
+
+test-symbols: $(BUILD_DIR)/test_symbols$(EXEEXT)
+	./$(BUILD_DIR)/test_symbols$(EXEEXT)
+
 test-types: $(BUILD_DIR)/test_types$(EXEEXT)
 	./$(BUILD_DIR)/test_types$(EXEEXT)
 
-test: $(TARGET) test-types
+test: $(TARGET) test-types test-symbols
 	$(PYTHON) $(TEST_DIR)/run_tests.py ./$(TARGET)
 	$(PYTHON) $(TEST_DIR)/test_preprocess.py ./$(TARGET)
 
@@ -109,4 +120,4 @@ show-config:
 	@echo Binary dir:  $(BINDIR)
 	@echo Python:      $(PYTHON)
 
-.PHONY: all test test-types test-preprocess test-c01 install uninstall clean rebuild show-config
+.PHONY: all test test-types test-symbols test-preprocess test-c01 install uninstall clean rebuild show-config
