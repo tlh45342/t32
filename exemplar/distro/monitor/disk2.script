@@ -1,0 +1,6 @@
+create build/disk2.img 8M
+use -i build/disk2.img /dev/a
+write /dev/a fixtures/disk2-lba0.bin 0
+write /dev/a fixtures/disk2-lba1.bin 512
+write /dev/a fixtures/disk2-lba7.bin 3584
+write /dev/a fixtures/disk2-lba100.bin 51200

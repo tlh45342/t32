@@ -110,6 +110,27 @@ putchar_scroll_copy:
     subi r3, r3, 1
     jnz  r3, putchar_scroll_copy
 
+    ; Move the matching VGA attribute cells with their characters.
+    movi r1, 0x90008050
+    movi r2, 0x90008000
+    movi r3, 1920
+putchar_scroll_attr_copy:
+    ldb  r7, [r1]
+    stb  r7, [r2]
+    addi r1, r1, 1
+    addi r2, r2, 1
+    subi r3, r3, 1
+    jnz  r3, putchar_scroll_attr_copy
+
+    ; Reset attributes on the newly blank bottom row.
+    movi r2, 0x90008780
+    movi r3, 80
+    movi r7, 7
+putchar_scroll_attr_clear:
+    stb  r7, [r2]
+    addi r2, r2, 1
+    subi r3, r3, 1
+    jnz  r3, putchar_scroll_attr_clear
     ; Clear the final row.
     movi r2, 0x90000780
     movi r3, 80

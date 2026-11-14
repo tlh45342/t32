@@ -1,0 +1,5 @@
+use -i build/blackjack-ntpd-test.img /dev/a
+partscan /dev/a
+mount /dev/a1 /
+lcp build/ntpd.bin /usr/local/bin/ntpd
+lcp apps/ntpd/ntp-test.conf /etc/ntp.conf

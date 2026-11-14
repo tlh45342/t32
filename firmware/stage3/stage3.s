@@ -103,12 +103,12 @@ t32_getchar_wait:
 ; ---------------------------------------------------------------------------
 ; t32_run_file -- primitive generic Stage3 flat-binary loader v0.2
 ;
-; r0 points to a zero-terminated T32D filename.  The file is loaded into the
+; r0 points to a zero-terminated SIMPLE-FLAT filename.  The file is loaded into the
 ; fixed application slot at 0x00040000 and CALLed.  Applications are still
 ; linked for that same fixed address: there is no relocation or image header.
 ;
 ; Return r0: application return value, 1 disk read error, 2 file not found,
-;            3 invalid T32D directory contract.
+;            3 invalid SIMPLE-FLAT directory contract.
 ; Preserves r8-r14 for the C ABI.
 .global t32_run_file
 t32_run_file:
@@ -121,7 +121,7 @@ t32_run_file:
     push r14
     addi r14, r0, 4            ; requested filename after "run "
 
-    ; Read and validate T32D header in scratch RAM.
+    ; Read and validate SIMPLE-FLAT header in scratch RAM.
     movi r0, 0
     movi r1, 0
     movi r2, 0x00003000
@@ -129,7 +129,7 @@ t32_run_file:
     jnz  r0, run_finish
     movi r3, 0x00003000
     ldw  r1, [r3]
-    movi r2, 0x44323354
+    movi r2, 0x544C4653
     xor  r1, r1, r2
     jnz  r1, run_bad_format
 
@@ -232,9 +232,9 @@ run_finish:
     ret
 
 ; ---------------------------------------------------------------------------
-; t32_disk_list -- print the names in the T32D directory.
+; t32_disk_list -- print the names in the SIMPLE-FLAT directory.
 ;
-; Return r0: 0 success, 1 disk read error, 3 invalid T32D directory contract.
+; Return r0: 0 success, 1 disk read error, 3 invalid SIMPLE-FLAT directory contract.
 ; Preserves r8-r14 for the C ABI.
 .global t32_disk_list
 .extern putchar
@@ -254,7 +254,7 @@ t32_disk_list:
     jnz  r0, list_finish
     movi r3, 0x00003000
     ldw  r1, [r3]
-    movi r2, 0x44323354
+    movi r2, 0x544C4653
     xor  r1, r1, r2
     jnz  r1, list_bad_format
 

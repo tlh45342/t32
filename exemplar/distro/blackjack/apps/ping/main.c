@@ -1,0 +1,7 @@
+/* Phase 22 ping: userspace asks the kernel network stack to resolve ARP and
+ * exchange one ICMP echo.  No Ethernet/ARP packet construction lives here. */
+extern int puts(char*s);extern int blackjack_write(int fd,int b,int n);extern int putchar(int c);extern int blackjack_getargs(char*b,int n);extern int blackjack_ping(int ip);extern int blackjack_peek(int p);
+int dec(int n){if(n>=100)putchar(48+n/100);if(n>=10)putchar(48+(n/10)-(n/100)*10);putchar(48+n-(n/10)*10);return 0;}
+int parse(int s){int i;int part;int oct;int ip;int c;i=0;while(blackjack_peek(s+i)!=0){if(blackjack_peek(s+i)==32)break;i=i+1;}while(blackjack_peek(s+i)==32)i=i+1;part=0;oct=0;ip=0;while(1){c=blackjack_peek(s+i);if(c>=48){if(c>57)return 0;oct=oct*10+c-48;if(oct>255)return 0;i=i+1;}else if(c==46){if(part>=3)return 0;ip=ip*256+oct;oct=0;part=part+1;i=i+1;}else if(c==0){if(part!=3)return 0;ip=ip*256+oct;return ip;}else return 0;}return 0;}
+int pip(int ip){dec(ip/16777216);putchar(46);dec((ip/65536)-(ip/16777216)*256);putchar(46);dec((ip/256)-(ip/65536)*256);putchar(46);dec(ip-(ip/256)*256);return 0;}
+int main(void){char a[64];int ip;int r;blackjack_getargs(a,64);ip=parse(a);if(ip==0){puts("usage: ping A.B.C.D");return 1;}blackjack_write(1,"PING ",5);pip(ip);putchar(10);r=blackjack_ping(ip);if(r==0){blackjack_write(1,"reply from ",11);pip(ip);puts(": icmp_seq=1");return 0;}if(r==-2)puts("ping: ARP timeout");else if(r==-3)puts("ping: timeout");else if(r==-4)puts("ping: no route");else puts("ping: network down");return 1;}

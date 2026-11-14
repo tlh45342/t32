@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 SOURCE = ROOT / "src" / "crt0.s"
 OBJECT = BUILD / "crt0.o"
+BLACKJACK_SOURCE = ROOT / "src" / "crt0-blackjack.s"
+BLACKJACK_OBJECT = BUILD / "crt0-blackjack.o"
 
 
 def command(name: str) -> str:
@@ -29,7 +31,8 @@ def run(args: list[str]) -> None:
 def build() -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     run([command("t32-as"), "-f", "obj", str(SOURCE), "-o", str(OBJECT)])
-    print(f"crt0: created {OBJECT}")
+    run([command("t32-as"), "-f", "obj", str(BLACKJACK_SOURCE), "-o", str(BLACKJACK_OBJECT)])
+    print(f"crt0: created {OBJECT} and {BLACKJACK_OBJECT}")
 
 
 def clean() -> None:
@@ -39,7 +42,8 @@ def clean() -> None:
 
 
 def install() -> None:
-    build()
+    if not OBJECT.exists():
+        raise SystemExit(f"crt0: not built: {OBJECT}; run make first")
 
     if os.name == "nt":
         prefix = Path(os.environ.get("USERPROFILE", str(Path.home()))) / ".local"
@@ -49,6 +53,7 @@ def install() -> None:
     destination = prefix / "lib" / "t32"
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copy2(OBJECT, destination / "crt0.o")
+    shutil.copy2(BLACKJACK_OBJECT, destination / "crt0-blackjack.o")
     print(f"Installed T32 startup object to {destination / 'crt0.o'}")
 
 

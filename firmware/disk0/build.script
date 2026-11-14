@@ -1,0 +1,7 @@
+create disk0.img 16M
+format disk0.img
+put disk0.img ../boot/boot.bin BOOT.BIN
+put disk0.img ../monitor/monitor.bin NEXT.BIN
+put disk0.img ../apps/hello/hello.bin HELLO.BIN
+info disk0.img
+list disk0.img

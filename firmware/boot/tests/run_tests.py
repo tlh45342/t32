@@ -73,7 +73,7 @@ def main() -> int:
     runner = sys.argv[1]
     image = Path(sys.argv[2]).resolve()
 
-    print("Running T32 BOOT 0.0.4 validation...")
+    print("Running T32 BOOT 0.0.5 validation...")
     req(image.exists(), "boot.bin exists")
     req(image.stat().st_size > 0, "boot.bin is non-empty")
 
@@ -85,9 +85,9 @@ def main() -> int:
     req(valid.stat().st_size == 72, "synthetic Bootinfo v0.2 is 72 bytes")
 
     output = run_boot(runner, image, valid)
-    req("T32 BOOT 0.0.4" in output, "BOOT banner appears", output)
+    req("T32 BOOT 0.0.5" in output, "BOOT banner appears", output)
     req("BOOTINFO v0.2 OK" in output, "BOOT accepts valid Bootinfo v0.2", output)
-    req("Hello from BOOT.BIN" in output, "Hello payload appears", output)
+    req("Hello from BOOT.BIN" not in output, "obsolete BOOT greeting is absent", output)
 
     bad_output = run_boot(runner, image, invalid)
     req("BOOTINFO v0.2 INVALID" in bad_output, "BOOT rejects invalid Bootinfo", bad_output)

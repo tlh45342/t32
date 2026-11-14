@@ -1,0 +1,6 @@
+create build/monitor.img 16M
+format build/monitor.img
+put build/monitor.img ../../../firmware/boot/boot.bin BOOT.BIN
+put build/monitor.img ../../../firmware/monitor/monitor.bin NEXT.BIN
+info build/monitor.img
+list build/monitor.img

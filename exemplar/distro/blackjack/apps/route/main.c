@@ -1,0 +1,4 @@
+extern int blackjack_peek(int p);extern int putchar(int c);extern int blackjack_ioctl(int fd,int req,char*arg);
+int text(int s){int i;i=0;while(blackjack_peek(s+i)!=0){putchar(blackjack_peek(s+i));i=i+1;}return 0;}int dec(int n){if(n>=100)putchar(48+n/100);if(n>=10)putchar(48+(n/10)-(n/100)*10);putchar(48+n-(n/10)*10);return 0;}int ipb(int b,int o){dec(blackjack_peek(b+o+3));putchar(46);dec(blackjack_peek(b+o+2));putchar(46);dec(blackjack_peek(b+o+1));putchar(46);dec(blackjack_peek(b+o));return 0;}int spaces(int n){while(n>0){putchar(32);n=n-1;}return 0;}
+int one(int idx){char b[48];int r;b[0]=idx;b[1]=0;b[2]=0;b[3]=0;r=blackjack_ioctl(0,0x89f0,b);if(r<=0)return 0;if(idx==1)text("default         ");else{ipb(b,4);spaces(8);}ipb(b,8);spaces(9);ipb(b,12);text(" eth0\n");return 1;}
+int main(void){text("Destination     Gateway         Genmask         Iface\n");one(0);one(1);return 0;}

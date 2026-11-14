@@ -1,0 +1,6 @@
+extern int blackjack_write(int fd,char *buf,int len);
+extern int blackjack_read(int fd,char *buf,int len);
+extern int blackjack_open(char *path,int flags);
+extern int blackjack_close(int fd);
+extern int blackjack_getargs(char *buf,int len);
+int main(void){char line[256];char path[192];char buf[256];char msg[256];int fd;int n;int plen;int i;int j;int m;blackjack_getargs(line,256);i=0;while(line[i]!=0){if(line[i]==32)break;i=i+1;}while(line[i]==32)i=i+1;j=0;while(line[i]!=0){if(j>=191)break;path[j]=line[i];j=j+1;i=i+1;}path[j]=0;plen=j;if(plen==0){blackjack_write(2,"cat: missing operand\n",21);return 1;}fd=blackjack_open(path,0);if(fd<0){m=0;msg[m]=99;m=m+1;msg[m]=97;m=m+1;msg[m]=116;m=m+1;msg[m]=58;m=m+1;msg[m]=32;m=m+1;i=0;while(i<plen){msg[m]=path[i];m=m+1;i=i+1;}msg[m]=58;m=m+1;msg[m]=32;m=m+1;if(fd==-2){blackjack_write(2,msg,m);blackjack_write(2,"No such file or directory\n",26);}else if(fd==-21){blackjack_write(2,msg,m);blackjack_write(2,"Is a directory\n",15);}else{blackjack_write(2,msg,m);blackjack_write(2,"Open failed\n",12);}return 1;}while(1){n=blackjack_read(fd,buf,256);if(n<0){blackjack_close(fd);return 1;}if(n==0)break;blackjack_write(1,buf,n);}blackjack_close(fd);return 0;}

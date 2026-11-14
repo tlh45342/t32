@@ -1,11 +1,18 @@
 PYTHON ?= python
 
+ifeq ($(OS),Windows_NT)
 PREFIX ?= $(USERPROFILE)\.local
 T32_LIBDIR ?= $(PREFIX)\lib\t32
+else
+PREFIX ?= $(HOME)/.local
+T32_LIBDIR ?= $(PREFIX)/lib/t32
+endif
 
 ARCHIVE := build/libt32.a
 
 SOURCES := \
+	src/io/blackjack_extra.s \
+	src/io/blackjack_syscalls.s \
 	src/io/putchar.s \
 	src/io/puts.s \
 	src/convert/atoi.s \
@@ -54,10 +61,9 @@ inspect: $(ARCHIVE)
 test: $(ARCHIVE)
 	$(PYTHON) tests/run_tests.py
 
-install: $(ARCHIVE)
-	@if not exist "$(T32_LIBDIR)" mkdir "$(T32_LIBDIR)"
-	copy /Y "$(ARCHIVE)" "$(T32_LIBDIR)\libt32.a"
-	@echo Installed T32 target library to $(T32_LIBDIR)\libt32.a
+install:
+	$(PYTHON) -c "from pathlib import Path; import shutil; d=Path(r'$(T32_LIBDIR)'); d.mkdir(parents=True, exist_ok=True); shutil.copy2(Path(r'$(ARCHIVE)'), d / 'libt32.a')"
+	@echo Installed T32 target library to $(T32_LIBDIR)
 
 clean:
 	$(PYTHON) tools/build.py clean

@@ -1,0 +1,7 @@
+[Unit]
+Description=BLACKJACK DNS service
+[Service]
+Type=simple
+User=named
+ExecStart=/usr/sbin/named
+Restart=no

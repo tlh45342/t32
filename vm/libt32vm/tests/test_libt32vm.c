@@ -47,6 +47,15 @@ int main(void)
     if (!machine)
         return 1;
 
+    ok &= require_true(t32_read_memory(machine,T32_VIDEO_ATTR_BASE,bytes,1) && bytes[0]==7,
+                       "default console attribute is grey on black");
+    bytes[0]=0x02;
+    ok &= require_true(t32_write_memory(machine,T32_VIDEO_ATTR_BASE+164,bytes,1),
+                       "write green foreground attribute");
+    bytes[0]=0;
+    ok &= require_true(t32_read_memory(machine,T32_VIDEO_ATTR_BASE+164,bytes,1) && bytes[0]==2,
+                       "read back green foreground attribute");
+    ok &= require_true(t32_video_is_dirty(machine),"attribute write marks video dirty");
     ok &= require_true(t32_keyboard_push(machine, (uint8_t)'A'),
                        "keyboard byte accepted");
     ok &= require_true(t32_keyboard_pending(machine) == 1,
@@ -127,6 +136,100 @@ int main(void)
                        == T32_DEFAULT_MEMORY_SIZE,
                        "platform RAM_SIZE reports configured RAM");
 
+    /* Opt-in exception stack: SVC must not touch a nearly exhausted user SP. */
+    {
+        t32_machine_t *m = t32_create(T32_DEFAULT_MEMORY_SIZE);
+        uint8_t insn[4];
+        put_u32le(insn, (uint32_t)T32_OPCODE_IRET << 24);
+        ok &= require_true(t32_write_memory(m, 0, insn, 4), "split stack vector installed");
+        put_u32le(insn, (uint32_t)T32_OPCODE_SVC << 24);
+        ok &= require_true(t32_write_memory(m, 0x100, insn, 4), "split stack SVC installed");
+        t32_set_pc(m, 0x100);
+        t32_set_register(m, 15, 4);
+        ok &= require_true(t32_enable_kernel_stack(m, 0x60000), "split kernel stack enabled");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 0x60000 - T32_EXCEPTION_FRAME_SIZE,
+                           "SVC uses kernel stack before exception frame");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && !t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 4 && t32_get_pc(m) == 0x104,
+                           "IRET restores original user SP and PC");
+        /* Nested SVC while in kernel mode must not restore user SP early. */
+        t32_set_pc(m, 0x100);
+        t32_set_register(m, 15, 4);
+        ok &= require_true(t32_step(m) == T32_STEP_OK, "outer SVC enters kernel");
+        t32_set_pc(m, 0x100);
+        ok &= require_true(t32_step(m) == T32_STEP_OK && t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 0x60000 - 2*T32_EXCEPTION_FRAME_SIZE,
+                           "nested SVC retains kernel stack");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 0x60000 - T32_EXCEPTION_FRAME_SIZE,
+                           "nested IRET returns to kernel stack");
+        t32_set_pc(m, 0);
+        ok &= require_true(t32_step(m) == T32_STEP_OK && !t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 4,
+                           "outer IRET returns to user stack");
+        /* A suspended kernel execution context can be saved and restored. */
+        t32_set_pc(m, 0x100);
+        ok &= require_true(t32_step(m) == T32_STEP_OK, "context test enters kernel");
+        {
+            t32_stack_context_t saved;
+            t32_stack_context_t other = {0x100, 0x61000, 0x100, false};
+            ok &= require_true(t32_get_stack_context(m, &saved), "save kernel stack context");
+            ok &= require_true(t32_set_stack_context(m, &other) && !t32_in_kernel_mode(m),
+                               "switch to another user context");
+            ok &= require_true(t32_set_stack_context(m, &saved) && t32_in_kernel_mode(m) &&
+                               t32_get_register(m, 15) == saved.active_sp,
+                               "restore suspended kernel stack context");
+        }
+        /* Timer IRQ uses the kernel stack, even when user SP is exhausted. */
+        t32_reset(m);
+        put_u32le(insn, (uint32_t)T32_OPCODE_IRET << 24);
+        t32_write_memory(m, 0, insn, 4);
+        put_u32le(insn, ((uint32_t)T32_OPCODE_MSR << 24) | (1u << 20) | (1u << 16));
+        t32_write_memory(m, 0x100, insn, 4);
+        put_u32le(insn, (uint32_t)T32_OPCODE_NOP << 24);
+        t32_write_memory(m, 0x104, insn, 4);
+        t32_set_pc(m, 0x100);
+        t32_set_register(m, 15, 4);
+        t32_set_register(m, 1, T32_CONTROL_IE);
+        ok &= require_true(t32_enable_kernel_stack(m, 0x60000), "IRQ split stack enabled");
+        put_u32le(insn, 1);
+        t32_write_memory(m, T32_TIMER_BASE + T32_TIMER_REG_INTERVAL, insn, 4);
+        t32_write_memory(m, T32_TIMER_BASE + T32_TIMER_REG_CONTROL, insn, 4);
+        ok &= require_true(t32_step(m) == T32_STEP_OK, "enable IRQ in guest CONTROL");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && !t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 4 && t32_get_pc(m) == 0x104,
+                           "timer IRQ enters and IRET exits kernel stack");
+        put_u32le(insn, 0);
+        t32_write_memory(m, T32_TIMER_BASE + T32_TIMER_REG_CONTROL, insn, 4);
+        ok &= require_true(t32_get_register(m, 15) == 4 && !t32_in_kernel_mode(m),
+                           "timer IRQ preserves exhausted user stack");
+        /* Guest-visible KSP/USP: guest opts in, kernel changes saved user SP. */
+        t32_reset(m);
+        put_u32le(insn, ((uint32_t)T32_OPCODE_MSR << 24) | (T32_SYSREG_KSP << 20) | (1u << 16));
+        t32_write_memory(m, 0x100, insn, 4);
+        put_u32le(insn, (uint32_t)T32_OPCODE_SVC << 24);
+        t32_write_memory(m, 0x104, insn, 4);
+        put_u32le(insn, ((uint32_t)T32_OPCODE_MSR << 24) | (T32_SYSREG_USP << 20) | (2u << 16));
+        t32_write_memory(m, 0, insn, 4);
+        put_u32le(insn, (uint32_t)T32_OPCODE_IRET << 24);
+        t32_write_memory(m, 4, insn, 4);
+        t32_set_register(m, 1, 0x60000);
+        t32_set_register(m, 2, 0x70000);
+        t32_set_register(m, 15, 4);
+        t32_set_pc(m, 0x100);
+        ok &= require_true(t32_step(m) == T32_STEP_OK &&
+                           t32_kernel_stack_pointer(m) == 0x60000,
+                           "guest MSR KSP enables split stack");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && t32_in_kernel_mode(m),
+                           "guest configured KSP used by SVC");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && t32_in_kernel_mode(m),
+                           "supervisor MSR USP updates saved user stack");
+        ok &= require_true(t32_step(m) == T32_STEP_OK && !t32_in_kernel_mode(m) &&
+                           t32_get_register(m, 15) == 0x70000 && t32_get_pc(m) == 0x108,
+                           "IRET restores guest-selected USP");
+        t32_destroy(m);
+    }
     t32_destroy(machine);
 
     if (!ok)
@@ -135,3 +238,4 @@ int main(void)
     printf("libt32vm: PASS (23/23 cases)\n");
     return 0;
 }
+

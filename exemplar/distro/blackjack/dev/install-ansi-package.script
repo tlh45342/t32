@@ -1,0 +1,22 @@
+use -i build/blackjack.img /dev/a
+partscan /dev/a
+mount /dev/a1 /
+lcp build/black.bin /usr/local/bin/black
+lcp build/red.bin /usr/local/bin/red
+lcp build/green.bin /usr/local/bin/green
+lcp build/yellow.bin /usr/local/bin/yellow
+lcp build/blue.bin /usr/local/bin/blue
+lcp build/magenta.bin /usr/local/bin/magenta
+lcp build/cyan.bin /usr/local/bin/cyan
+lcp build/white.bin /usr/local/bin/white
+lcp build/gray.bin /usr/local/bin/gray
+lcp build/bright-red.bin /usr/local/bin/bright-red
+lcp build/bright-green.bin /usr/local/bin/bright-green
+lcp build/bright-yellow.bin /usr/local/bin/bright-yellow
+lcp build/bright-blue.bin /usr/local/bin/bright-blue
+lcp build/bright-magenta.bin /usr/local/bin/bright-magenta
+lcp build/bright-cyan.bin /usr/local/bin/bright-cyan
+lcp build/bright-white.bin /usr/local/bin/bright-white
+lcp build/default.bin /usr/local/bin/default
+lcp build/reset.bin /usr/local/bin/reset
+lcp build/ansi-colors.bin /usr/local/bin/ansi-colors

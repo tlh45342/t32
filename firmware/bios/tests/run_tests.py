@@ -59,7 +59,7 @@ def run_monitor(runner: Path, bios: Path, disk: Path | None, keys: str | None = 
 
 def main() -> int:
     if len(sys.argv) != 7:
-        print("usage: run_tests.py <t32-run> <bios.bin> <boot.bin> <next.bin> <hello.bin> <t32-disk>")
+        print("usage: run_tests.py <t32-run> <bios.bin> <boot.bin> <next.bin> <hello.bin> <flatdisk>")
         return 2
 
     runner = Path(sys.argv[1]).resolve()
@@ -67,11 +67,11 @@ def main() -> int:
     boot = Path(sys.argv[3]).resolve()
     next_image = Path(sys.argv[4]).resolve()
     hello_image = Path(sys.argv[5]).resolve()
-    disk_tool = Path(sys.argv[6]).resolve()
+    disk_tool = sys.argv[6]
 
-    print("Running T32 BIOS 0.0.6 validation...")
+    print("Running T32 BIOS 0.0.7 validation...")
     require(runner.is_file(), "t32-run exists")
-    require(disk_tool.is_file(), "t32-disk exists")
+    require(shutil.which(disk_tool) is not None, "flatdisk exists")
     require(bios.is_file() and bios.stat().st_size > 0, "bios.bin exists and is non-empty")
     require(boot.is_file() and boot.stat().st_size > 0, "BOOT.BIN payload exists and is non-empty")
     require(next_image.is_file() and next_image.stat().st_size > 0, "NEXT.BIN payload exists and is non-empty")
@@ -81,13 +81,13 @@ def main() -> int:
     WORK.mkdir(parents=True)
 
     no_disk = run_monitor(runner, bios, None)
-    require("T32 BIOS 0.0.6" in no_disk, "BIOS banner appears without media", no_disk)
+    require("T32 BIOS 0.0.7" in no_disk, "BIOS banner appears without media", no_disk)
     require("Disk0 not present" in no_disk, "BIOS reports missing disk0", no_disk)
 
     raw_disk = WORK / "raw.img"
     raw_disk.write_bytes(bytes(512 * 16))
     bad_format = run_monitor(runner, bios, raw_disk)
-    require("Disk0 not T32D v0.1" in bad_format, "BIOS rejects an unformatted disk", bad_format)
+    require("Disk0 not SIMPLE-FLAT v0.1" in bad_format, "BIOS rejects an unformatted disk", bad_format)
 
     boot_copy = WORK / "boot.bin"
     next_copy = WORK / "next.bin"
@@ -103,8 +103,10 @@ def main() -> int:
         f"put {boot_only_disk} {boot_copy} BOOT.BIN",
         "",
     ])
-    boot_only_result = run_process([str(disk_tool)], stdin=boot_only_script, cwd=WORK)
-    require(boot_only_result.returncode == 0, "BOOT-only T32D image is created", boot_only_result.stdout)
+    boot_only_script_path = WORK / "boot-only.script"
+    boot_only_script_path.write_text(boot_only_script)
+    boot_only_result = run_process([disk_tool, "do", boot_only_script_path.name], cwd=WORK)
+    require(boot_only_result.returncode == 0, "BOOT-only SIMPLE-FLAT image is created", boot_only_result.stdout)
     boot_only = run_monitor(runner, bios, boot_only_disk)
     require("NEXT.BIN NOT FOUND" in boot_only, "BOOT reports missing NEXT.BIN", boot_only)
 
@@ -117,11 +119,13 @@ def main() -> int:
         f"put {boot_disk} {hello_copy} HELLO.BIN",
         "",
     ])
-    disk_result = run_process([str(disk_tool)], stdin=disk_script, cwd=WORK)
-    require(disk_result.returncode == 0, "T32D boot image is created", disk_result.stdout)
-    require("BOOT.BIN" in disk_result.stdout, "BOOT.BIN is installed into T32D image", disk_result.stdout)
-    require("NEXT.BIN" in disk_result.stdout, "NEXT.BIN is installed into T32D image", disk_result.stdout)
-    require("HELLO.BIN" in disk_result.stdout, "HELLO.BIN is installed into T32D image", disk_result.stdout)
+    disk_script_path = WORK / "boot.script"
+    disk_script_path.write_text(disk_script)
+    disk_result = run_process([disk_tool, "do", disk_script_path.name], cwd=WORK)
+    require(disk_result.returncode == 0, "SIMPLE-FLAT boot image is created", disk_result.stdout)
+    require("BOOT.BIN" in disk_result.stdout, "BOOT.BIN is installed into SIMPLE-FLAT image", disk_result.stdout)
+    require("NEXT.BIN" in disk_result.stdout, "NEXT.BIN is installed into SIMPLE-FLAT image", disk_result.stdout)
+    require("HELLO.BIN" in disk_result.stdout, "HELLO.BIN is installed into SIMPLE-FLAT image", disk_result.stdout)
 
     boot_trace = run_monitor(
         runner,
@@ -129,7 +133,7 @@ def main() -> int:
         boot_disk,
         r"halt\r",
     )
-    require("T32 BIOS 0.0.6" in boot_trace,
+    require("T32 BIOS 0.0.7" in boot_trace,
             "BIOS identification survives successful boot trace", boot_trace)
 
     booted = run_monitor(

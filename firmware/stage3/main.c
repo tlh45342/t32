@@ -63,7 +63,7 @@ int command_ls(void)
 
     status = t32_disk_list();
     if (status == 3) {
-        puts("T32D directory invalid");
+        puts("SIMPLE-FLAT directory invalid");
     } else if (status != 0) {
         puts("Disk read failed");
     }
@@ -81,7 +81,7 @@ int command_run(int line)
     } else if (status == 2) {
         puts("File not found");
     } else if (status == 3) {
-        puts("T32D directory invalid");
+        puts("SIMPLE-FLAT directory invalid");
     } else {
         puts("Program load failed");
     }

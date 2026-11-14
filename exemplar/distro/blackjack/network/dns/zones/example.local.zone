@@ -1,0 +1,6 @@
+; Small BIND-style zone file. Only IN A records are supported in sprint 1.
+$ORIGIN example.local.
+@ 3600 IN A 10.0.0.1
+ns1 3600 IN A 10.0.0.1
+www 3600 IN A 10.0.0.10
+mail 3600 IN A 10.0.0.20

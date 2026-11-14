@@ -1,0 +1,19 @@
+create build/sprint5a-test.img 32M
+use -i build/sprint5a-test.img /dev/a
+gpt init /dev/a
+gpt add /dev/a --type linuxfs --name blackjack --start 1MiB --size 24MiB
+partscan /dev/a
+gpt print /dev/a
+mkfs.ext2 /dev/a1
+mount /dev/a1 /
+do dev/disk-common.script
+echo vm1 > /etc/hostname
+echo PS1="root@vm1:" > /root/.profile
+cat /etc/hostname
+cat /root/.profile
+echo auto eth0 > /etc/network/interfaces
+echo iface eth0 inet static >> /etc/network/interfaces
+echo     address 10.0.0.1 >> /etc/network/interfaces
+echo     netmask 255.255.255.0 >> /etc/network/interfaces
+echo     gateway 10.0.0.254 >> /etc/network/interfaces
+cat /etc/network/interfaces

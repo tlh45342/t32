@@ -74,6 +74,7 @@ def main():
   'atoi.o','hex_to_string.o','string_to_hex.o',
   'memchr.o','memcmp.o','memcpy.o','memmove.o','memset.o',
   'strchr.o','strcmp.o','strcpy.o','strlen.o','strncmp.o','strncpy.o','strrev.o','strstr.o',
+  'blackjack_syscalls.o','blackjack_extra.o',
  ]
  if listing.returncode: fail('archive member listing succeeds',listing.stdout)
  passed('archive member listing succeeds')

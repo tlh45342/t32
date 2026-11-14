@@ -1,0 +1,7 @@
+use -i build/network-tools-test.img /dev/a
+partscan /dev/a
+mount /dev/a1 /
+lcp build/ifup.bin /sbin/ifup
+lcp build/ifdown.bin /sbin/ifdown
+lcp build/netdev.bin /usr/local/bin/netdev
+stat /usr/local/bin/netdev

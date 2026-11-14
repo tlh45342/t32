@@ -1,0 +1,5 @@
+use -i build/blackjack-boot-test.img /dev/a
+partscan /dev/a
+mount /dev/a1 /
+lcp build/blackjack.bin /boot/kernel
+stat /boot/kernel

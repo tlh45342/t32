@@ -1,0 +1,5 @@
+use -i build/blackjack-date.img /dev/a
+partscan /dev/a
+mount /dev/a1 /
+lcp build/date.bin /bin/date
+stat /bin/date

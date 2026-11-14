@@ -11,6 +11,6 @@ test: all
 	$(PYTHON) run_tests.py
 
 clean:
-	$(RM) $(BINARIES) ldb_*.log
+	$(PYTHON) ../clean-generated.py $(BINARIES) ldb_*.log
 
 .PHONY: all test clean

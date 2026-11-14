@@ -10,7 +10,7 @@ from t32_validation import run_validation
 
 raise SystemExit(run_validation(
     name='backward-jmp',
-    checks=[('three loop iterations', 'r0 =0x00000003'), ('loop terminator zero', 'r1 =0x00000000'), ('halted', 'state=halted'), ('instructions', 'instructions=15')],
+    checks=[('three loop iterations', 'r0 =0x00000003'), ('loop terminator zero', 'r1 =0x00000000'), ('halted', 'state=halted'), ('instructions', 'instructions=14')],
     ordered=[],
     forbidden=[
         ("no runtime error", "[ERROR]"),

@@ -1,0 +1,3 @@
+extern int blackjack_write(int fd,int b,int n); extern int blackjack_memsize(void); extern int blackjack_peek(int a);
+int out(int s){int n;int c;n=0;while(1){c=blackjack_peek(s+n);if(c==0)break;n=n+1;}return blackjack_write(1,s,n);} int u(int v){char b[16];int n;int i;n=0;if(v==0){out("0");return 0;}while(v>0){b[n]=48+v%10;n=n+1;v=v/10;}i=n;while(i>0){i=i-1;blackjack_write(1,b+i,1);}return 0;}
+int main(void){int total;int used;int free;total=blackjack_memsize();used=524288;if(used>total)used=total;free=total-used;out("Mem: total ");u(total);out(" used ");u(used);out(" free ");u(free);out("\n");return 0;}

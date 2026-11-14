@@ -20,6 +20,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <vdisk.h>
+#include <sy.h>
 
 #define T32_STACK_POINTER 15u
 #define T32_CPUID_VALUE 0x54333201u /* "T32", implementation revision 1 */
@@ -30,11 +32,24 @@ struct t32_machine {
     t32_flags_t flags;
     uint32_t control;
     uint32_t vbr;
+    uint32_t cause;
+    bool split_exception_stacks;
+    bool in_kernel_mode;
+    uint32_t kernel_sp;
+    uint32_t user_sp; 
+
+    bool timer_enabled;
+    uint32_t timer_interval;
+    uint64_t timer_deadline;
 
     uint8_t *memory;
     size_t memory_size;
 
+    uint8_t *process_banks[T32_PROC_BANK_COUNT];
+    uint32_t process_bank;
+
     uint8_t video_memory[T32_VIDEO_SIZE];
+    uint8_t video_attributes[T32_VIDEO_SIZE];
     bool video_dirty;
 
     uint8_t keyboard_queue[T32_KEYBOARD_QUEUE_SIZE];
@@ -45,11 +60,32 @@ struct t32_machine {
     bool platform_power_off_requested;
     bool platform_reset_requested;
 
-    FILE *disk_file;
-    uint32_t disk_sector_count;
+    vdisk_t *disks[T32_DISK_MAX_DEVICES];
+    bool disk_writable[T32_DISK_MAX_DEVICES];
+    uint32_t disk_sector_count[T32_DISK_MAX_DEVICES];
+    uint32_t disk_device;
     uint32_t disk_lba;
     uint32_t disk_error;
     uint8_t disk_buffer[T32_DISK_SECTOR_SIZE];
+    /* Per-machine clean read cache. Direct mapped, 128 x 512-byte sectors.
+     * Cache is keyed by device and LBA; writes update on success.
+     */
+    uint8_t disk_cache_data[128][T32_DISK_SECTOR_SIZE];
+    uint32_t disk_cache_lba[128];
+    uint32_t disk_cache_device[128];
+    bool disk_cache_valid[128];
+    uint64_t disk_cache_hits;
+    uint64_t disk_cache_misses;
+
+
+    sy_client_t *net_client;
+    sy_endpoint_t net_endpoint;
+    uint8_t net_mac[6];
+    uint32_t net_tx_len;
+    uint32_t net_rx_len;
+    uint32_t net_error;
+    uint8_t net_tx_buffer[T32_NET_MAX_FRAME];
+    uint8_t net_rx_buffer[T32_NET_MAX_FRAME];
 
     t32_state_t state;
     char halt_reason[128];
@@ -84,6 +120,15 @@ static bool video_range_valid(uint32_t address, size_t length,
     return true;
 }
 
+static bool attr_range_valid(uint32_t address, size_t length, size_t *offset)
+{
+    uint64_t start=address, base=T32_VIDEO_ATTR_BASE;
+    uint64_t end=start+(uint64_t)length;
+    if(start<base || end<start || end>base+T32_VIDEO_SIZE) return false;
+    if(offset) *offset=(size_t)(start-base);
+    return true;
+}
+
 static bool disk_range_valid(uint32_t address, size_t length, size_t *offset)
 {
     uint64_t start = address;
@@ -103,7 +148,8 @@ static uint32_t disk_status(const t32_machine_t *machine)
 {
     uint32_t status = 0;
 
-    if (machine->disk_file)
+    if (machine->disk_device < T32_DISK_MAX_DEVICES &&
+        machine->disks[machine->disk_device])
         status |= T32_DISK_STATUS_ATTACHED | T32_DISK_STATUS_READY;
     if (machine->disk_error != T32_DISK_ERROR_NONE)
         status |= T32_DISK_STATUS_ERROR;
@@ -126,50 +172,98 @@ static uint32_t decode_u32_le(const uint8_t *bytes)
            ((uint32_t)bytes[3] << 24);
 }
 
+static bool process_window_valid(uint32_t address, size_t length, size_t *offset)
+{
+    uint64_t start = address, end = start + (uint64_t)length;
+    if (start < T32_PROC_WINDOW_BASE || end < start || end > T32_PROC_WINDOW_END)
+        return false;
+    if (offset) *offset = (size_t)(start - T32_PROC_WINDOW_BASE);
+    return true;
+}
+
+static bool process_mmio_valid(uint32_t address, size_t length, size_t *offset)
+{
+    uint64_t start=address, end=start+(uint64_t)length;
+    if(start<T32_PROC_BASE || end<start || end>T32_PROC_BASE+T32_PROC_MMIO_SIZE) return false;
+    if(offset) *offset=(size_t)(start-T32_PROC_BASE);
+    return true;
+}
+
+static bool process_mmio_read(t32_machine_t *m,uint32_t address,void *buffer,size_t length)
+{
+    uint32_t v; size_t off; uint8_t b[4];
+    if(length!=4 || !process_mmio_valid(address,length,&off)) return false;
+    if(off==T32_PROC_REG_ID) v=T32_PROC_ID; else if(off==T32_PROC_REG_BANK) v=m->process_bank;
+    else if(off==T32_PROC_REG_COUNT) v=T32_PROC_BANK_COUNT; else return false;
+    encode_u32_le(b,v); memcpy(buffer,b,4); return true;
+}
+
+static bool process_mmio_write(t32_machine_t *m,uint32_t address,const void *buffer,size_t length)
+{
+    uint32_t v; size_t off;
+    if(length!=4 || !process_mmio_valid(address,length,&off) || off!=T32_PROC_REG_BANK) return false;
+    v=decode_u32_le((const uint8_t*)buffer); if(v>=T32_PROC_BANK_COUNT) return false;
+    m->process_bank=v; return true;
+}
+
 static bool disk_execute(t32_machine_t *machine, uint32_t command)
 {
-    long offset;
-    size_t transferred;
+    uint64_t offset;
 
     machine->disk_error = T32_DISK_ERROR_NONE;
 
-    if (!machine->disk_file) {
+    if (machine->disk_device >= T32_DISK_MAX_DEVICES ||
+        !machine->disks[machine->disk_device]) {
         machine->disk_error = T32_DISK_ERROR_NO_MEDIA;
         return true;
     }
-    if (machine->disk_lba >= machine->disk_sector_count) {
-        machine->disk_error = T32_DISK_ERROR_RANGE;
-        return true;
-    }
-    if (machine->disk_lba > (uint32_t)(LONG_MAX / (long)T32_DISK_SECTOR_SIZE)) {
+    if (machine->disk_lba >= machine->disk_sector_count[machine->disk_device]) {
         machine->disk_error = T32_DISK_ERROR_RANGE;
         return true;
     }
 
-    offset = (long)machine->disk_lba * (long)T32_DISK_SECTOR_SIZE;
-    if (fseek(machine->disk_file, offset, SEEK_SET) != 0) {
-        machine->disk_error = T32_DISK_ERROR_IO;
-        return true;
-    }
+    offset = (uint64_t)machine->disk_lba * (uint64_t)T32_DISK_SECTOR_SIZE;
 
     if (command == T32_DISK_COMMAND_READ) {
-        transferred = fread(machine->disk_buffer, 1, T32_DISK_SECTOR_SIZE,
-                            machine->disk_file);
-        if (transferred != T32_DISK_SECTOR_SIZE) {
-            clearerr(machine->disk_file);
-            machine->disk_error = T32_DISK_ERROR_IO;
+        uint32_t slot = machine->disk_lba % 128u;
+        if (machine->disk_cache_valid[slot] &&
+            machine->disk_cache_device[slot] == machine->disk_device &&
+            machine->disk_cache_lba[slot] == machine->disk_lba) {
+            memcpy(machine->disk_buffer, machine->disk_cache_data[slot],
+                   T32_DISK_SECTOR_SIZE);
+            machine->disk_cache_hits++;
+            return true;
         }
+        machine->disk_cache_misses++;
+        if (vdisk_read(machine->disks[machine->disk_device], offset, machine->disk_buffer,
+                       T32_DISK_SECTOR_SIZE) != 0) {
+            machine->disk_error = T32_DISK_ERROR_IO;
+            return true;
+        }
+        memcpy(machine->disk_cache_data[slot], machine->disk_buffer,
+               T32_DISK_SECTOR_SIZE);
+        machine->disk_cache_lba[slot] = machine->disk_lba;
+        machine->disk_cache_device[slot] = machine->disk_device;
+        machine->disk_cache_valid[slot] = true;
         return true;
     }
 
     if (command == T32_DISK_COMMAND_WRITE) {
-        transferred = fwrite(machine->disk_buffer, 1, T32_DISK_SECTOR_SIZE,
-                             machine->disk_file);
-        if (transferred != T32_DISK_SECTOR_SIZE ||
-            fflush(machine->disk_file) != 0) {
-            clearerr(machine->disk_file);
+        uint32_t slot = machine->disk_lba % 128u;
+        if (!machine->disk_writable[machine->disk_device] ||
+            vdisk_write(machine->disks[machine->disk_device], offset, machine->disk_buffer,
+                        T32_DISK_SECTOR_SIZE) != 0 ||
+            vdisk_flush(machine->disks[machine->disk_device]) != 0) {
+            /* Conservative invalidation even if a partial write occurred. */
+            machine->disk_cache_valid[slot] = false;
             machine->disk_error = T32_DISK_ERROR_IO;
+            return true;
         }
+        memcpy(machine->disk_cache_data[slot], machine->disk_buffer,
+               T32_DISK_SECTOR_SIZE);
+        machine->disk_cache_lba[slot] = machine->disk_lba;
+        machine->disk_cache_device[slot] = machine->disk_device;
+        machine->disk_cache_valid[slot] = true;
         return true;
     }
 
@@ -205,7 +299,8 @@ static bool disk_mmio_read(const t32_machine_t *machine, uint32_t address,
     case T32_DISK_REG_LBA: value = machine->disk_lba; break;
     case T32_DISK_REG_ERROR: value = machine->disk_error; break;
     case T32_DISK_REG_SECTOR_SIZE: value = T32_DISK_SECTOR_SIZE; break;
-    case T32_DISK_REG_SECTOR_COUNT: value = machine->disk_sector_count; break;
+    case T32_DISK_REG_SECTOR_COUNT: value = machine->disk_device < T32_DISK_MAX_DEVICES ? machine->disk_sector_count[machine->disk_device] : 0; break;
+    case T32_DISK_REG_DEVICE: value = machine->disk_device; break;
     default: value = 0; break;
     }
 
@@ -238,6 +333,19 @@ static bool disk_mmio_write(t32_machine_t *machine, uint32_t address,
     switch ((uint32_t)offset) {
     case T32_DISK_REG_COMMAND:
         return disk_execute(machine, value);
+    case T32_DISK_REG_DEVICE:
+        if (value >= T32_DISK_MAX_DEVICES) {
+            machine->disk_error = T32_DISK_ERROR_NO_MEDIA;
+            return true;
+        }
+        machine->disk_device = value;
+        machine->disk_lba = 0;
+        machine->disk_error = T32_DISK_ERROR_NONE;
+        memset(machine->disk_buffer, 0, sizeof(machine->disk_buffer));
+    machine->net_tx_len = 0; machine->net_rx_len = 0; machine->net_error = 0;
+    memset(machine->net_tx_buffer,0,sizeof(machine->net_tx_buffer));
+    memset(machine->net_rx_buffer,0,sizeof(machine->net_rx_buffer));
+        return true;
     case T32_DISK_REG_LBA:
         machine->disk_lba = value;
         machine->disk_error = T32_DISK_ERROR_NONE;
@@ -249,6 +357,69 @@ static bool disk_mmio_write(t32_machine_t *machine, uint32_t address,
     default:
         return true;
     }
+}
+
+
+static bool net_range_valid(uint32_t address, size_t length, size_t *offset)
+{
+    uint64_t start=address, base=T32_NET_BASE, end=start+(uint64_t)length;
+    if(start<base || end<start || end>base+(uint64_t)T32_NET_MMIO_SIZE) return false;
+    if (offset)
+        *offset = (size_t)(start - base);
+    return true;
+}
+static void net_poll(t32_machine_t *m)
+{
+    size_t n=0; uint32_t ep=0; int r;
+    if(!m || !m->net_client || m->net_rx_len) return;
+    r=sy_recv(m->net_client,&ep,m->net_rx_buffer,sizeof(m->net_rx_buffer),&n,0);
+    if(r<0){m->net_error=T32_NET_ERROR_IO;return;}
+    if(r>0) m->net_rx_len=(uint32_t)n;
+}
+static uint32_t net_status(t32_machine_t *m)
+{
+    uint32_t v=0; if(!m || !m->net_client) return 0; net_poll(m);
+    v|=T32_NET_STATUS_ATTACHED|T32_NET_STATUS_LINK|T32_NET_STATUS_TX_READY;
+    if(m->net_rx_len) v|=T32_NET_STATUS_RX_READY;
+    if (m->net_error)
+        v |= T32_NET_STATUS_ERROR;
+    return v;
+}
+static bool net_execute(t32_machine_t *m,uint32_t cmd)
+{
+    m->net_error=T32_NET_ERROR_NONE;
+    if(!m->net_client){m->net_error=T32_NET_ERROR_NO_LINK;return true;}
+    if(cmd==T32_NET_COMMAND_SEND){
+        if(m->net_tx_len<14 || m->net_tx_len>T32_NET_MAX_FRAME){m->net_error=T32_NET_ERROR_BAD_LENGTH;return true;}
+        if(sy_send(m->net_client,m->net_endpoint.endpoint_id,m->net_tx_buffer,m->net_tx_len)<0)m->net_error=T32_NET_ERROR_IO;
+        return true;
+    }
+    if(cmd==T32_NET_COMMAND_RX_ACK){m->net_rx_len=0; memset(m->net_rx_buffer,0,sizeof(m->net_rx_buffer)); net_poll(m); return true;}
+    m->net_error=T32_NET_ERROR_BAD_COMMAND; return true;
+}
+static bool net_mmio_read(t32_machine_t *m,uint32_t address,void *buffer,size_t length)
+{
+    size_t o; uint8_t b[4]; uint32_t v=0;
+    if(!net_range_valid(address,length,&o))return false;
+    if(o>=T32_NET_TX_DATA_OFFSET && o<T32_NET_TX_DATA_OFFSET+T32_NET_MAX_FRAME){size_t x=o-T32_NET_TX_DATA_OFFSET;if(x+length>T32_NET_MAX_FRAME)return false;memcpy(buffer,m->net_tx_buffer+x,length);return true;}
+    if(o>=T32_NET_RX_DATA_OFFSET){size_t x=o-T32_NET_RX_DATA_OFFSET;if(x+length>T32_NET_MAX_FRAME)return false;net_poll(m);memcpy(buffer,m->net_rx_buffer+x,length);return true;}
+    if(length!=4 || (o&3u))return false;
+    switch((uint32_t)o){
+    case T32_NET_REG_ID:v=T32_NET_ID;break; case T32_NET_REG_STATUS:v=net_status(m);break; case T32_NET_REG_TX_LEN:v=m->net_tx_len;break; case T32_NET_REG_RX_LEN:net_poll(m);v=m->net_rx_len;break;
+    case T32_NET_REG_MAC_LO:v=(uint32_t)m->net_mac[0]|((uint32_t)m->net_mac[1]<<8)|((uint32_t)m->net_mac[2]<<16)|((uint32_t)m->net_mac[3]<<24);break;
+    case T32_NET_REG_MAC_HI:v=(uint32_t)m->net_mac[4]|((uint32_t)m->net_mac[5]<<8);break; case T32_NET_REG_ERROR:v=m->net_error;break; default:v=0;break;}
+    encode_u32_le(b,v);memcpy(buffer,b,4);return true;
+}
+static bool net_mmio_write(t32_machine_t *m,uint32_t address,const void *buffer,size_t length)
+{
+    size_t o; uint32_t v;
+    if(!net_range_valid(address,length,&o))return false;
+    if(o>=T32_NET_TX_DATA_OFFSET && o<T32_NET_TX_DATA_OFFSET+T32_NET_MAX_FRAME){size_t x=o-T32_NET_TX_DATA_OFFSET;if(x+length>T32_NET_MAX_FRAME)return false;memcpy(m->net_tx_buffer+x,buffer,length);return true;}
+    if(o>=T32_NET_RX_DATA_OFFSET)return true;
+    if (length != 4 || (o & 3u))
+        return false;
+    v = decode_u32_le((const uint8_t *)buffer);
+    switch((uint32_t)o){case T32_NET_REG_COMMAND:return net_execute(m,v);case T32_NET_REG_TX_LEN:m->net_tx_len=v;return true;case T32_NET_REG_ERROR:if(v==0)m->net_error=0;return true;default:return true;}
 }
 
 
@@ -392,6 +563,50 @@ static bool platform_write(t32_machine_t *machine, uint32_t address,
     }
 
     return false;
+}
+
+static bool timer_range_valid(uint32_t address, size_t length, size_t *offset)
+{
+    uint64_t start = address;
+    uint64_t base = T32_TIMER_BASE;
+    uint64_t end = start + (uint64_t)length;
+    uint64_t timer_end = base + (uint64_t)T32_TIMER_MMIO_SIZE;
+    if (start < base || end < start || end > timer_end) return false;
+    if (offset) *offset = (size_t)(start - base);
+    return true;
+}
+
+static bool timer_read(const t32_machine_t *m, uint32_t address, void *buffer, size_t length)
+{
+    size_t off; uint32_t value; uint8_t bytes[4];
+    if (!m || !buffer || length != 4 || !timer_range_valid(address,length,&off) || (off & 3u)) return false;
+    switch ((uint32_t)off) {
+    case T32_TIMER_REG_ID: value=T32_TIMER_ID; break;
+    case T32_TIMER_REG_STATUS: value=m->timer_enabled ? T32_TIMER_STATUS_ENABLED : 0; break;
+    case T32_TIMER_REG_CONTROL: value=m->timer_enabled ? T32_TIMER_CONTROL_ENABLE : 0; break;
+    case T32_TIMER_REG_INTERVAL: value=m->timer_interval; break;
+    case T32_TIMER_REG_COUNT: value=(uint32_t)m->instruction_count; break;
+    default: return false;
+    }
+    encode_u32_le(bytes,value); memcpy(buffer,bytes,4); return true;
+}
+
+static bool timer_write(t32_machine_t *m, uint32_t address, const void *buffer, size_t length)
+{
+    size_t off; const uint8_t *b=(const uint8_t *)buffer; uint32_t value;
+    if (!m || !buffer || length != 4 || !timer_range_valid(address,length,&off) || (off & 3u)) return false;
+    value=(uint32_t)b[0]|((uint32_t)b[1]<<8)|((uint32_t)b[2]<<16)|((uint32_t)b[3]<<24);
+    switch ((uint32_t)off) {
+    case T32_TIMER_REG_CONTROL:
+        m->timer_enabled=(value & T32_TIMER_CONTROL_ENABLE)!=0;
+        if (m->timer_enabled && m->timer_interval) m->timer_deadline=m->instruction_count+m->timer_interval;
+        return true;
+    case T32_TIMER_REG_INTERVAL:
+        m->timer_interval=value;
+        if (m->timer_enabled && value) m->timer_deadline=m->instruction_count+value;
+        return true;
+    default: return false;
+    }
 }
 
 static bool keyboard_range_valid(uint32_t address, size_t length,
@@ -619,7 +834,8 @@ static void status_unpack(t32_machine_t *machine, uint32_t value)
 
 static bool exception_push_frame(t32_machine_t *machine, uint32_t return_pc)
 {
-    uint32_t sp = machine->registers[T32_STACK_POINTER];
+    bool entering_kernel = machine->split_exception_stacks && !machine->in_kernel_mode;
+    uint32_t sp = entering_kernel ? machine->kernel_sp : machine->registers[T32_STACK_POINTER];
     uint32_t new_sp;
 
     if (sp < T32_EXCEPTION_FRAME_SIZE)
@@ -629,12 +845,17 @@ static bool exception_push_frame(t32_machine_t *machine, uint32_t return_pc)
         return false;
 
     if (!store_u32(machine, new_sp + T32_EXCEPTION_FRAME_CONTROL_OFFSET,
-                   machine->control & T32_CONTROL_WRITABLE_MASK) ||
+                   (machine->control & T32_CONTROL_WRITABLE_MASK) |
+                   (machine->in_kernel_mode ? UINT32_C(0x80000000) : 0)) ||
         !store_u32(machine, new_sp + T32_EXCEPTION_FRAME_STATUS_OFFSET,
                    status_pack(machine)) ||
         !store_u32(machine, new_sp + T32_EXCEPTION_FRAME_PC_OFFSET, return_pc))
         return false;
 
+    if (entering_kernel) {
+        machine->user_sp = machine->registers[T32_STACK_POINTER];
+        machine->in_kernel_mode = true;
+    }
     machine->registers[T32_STACK_POINTER] = new_sp;
     return true;
 }
@@ -659,6 +880,15 @@ static bool exception_pop_frame(t32_machine_t *machine)
     status_unpack(machine, saved_status);
     machine->pc = saved_pc;
     machine->registers[T32_STACK_POINTER] = sp + T32_EXCEPTION_FRAME_SIZE;
+    if (machine->split_exception_stacks && machine->in_kernel_mode) {
+        /* A nested exception returns to kernel mode; a user exception returns
+         * to user mode. IE alone is not a reliable mode indicator. */
+        if ((saved_control & UINT32_C(0x80000000)) == 0) {
+            machine->kernel_sp = machine->registers[T32_STACK_POINTER];
+            machine->registers[T32_STACK_POINTER] = machine->user_sp;
+            machine->in_kernel_mode = false;
+        }
+    }
     return true;
 }
 
@@ -727,6 +957,8 @@ t32_machine_t *t32_create(size_t memory_size)
     }
 
     machine->memory_size = memory_size;
+    { unsigned i; size_t n=(size_t)(T32_PROC_WINDOW_END-T32_PROC_WINDOW_BASE);
+      for(i=1;i<T32_PROC_BANK_COUNT;i++){ machine->process_banks[i]=(uint8_t*)calloc(1,n); if(!machine->process_banks[i]){ unsigned j; for(j=1;j<i;j++) free(machine->process_banks[j]); free(machine->memory); free(machine); return NULL; } } }
     t32_reset(machine);
     return machine;
 }
@@ -735,10 +967,58 @@ void t32_destroy(t32_machine_t *machine)
 {
     if (!machine)
         return;
-    t32_disk_detach(machine);
+    {
+        unsigned device;
+        for (device = 0; device < T32_DISK_MAX_DEVICES; ++device)
+            t32_disk_detach_at(machine, device);
+        t32_net_detach(machine);
+    }
+    { unsigned i; for(i=1;i<T32_PROC_BANK_COUNT;i++) free(machine->process_banks[i]); }
     free(machine->memory);
     machine->memory = NULL;
     free(machine);
+}
+
+bool t32_enable_kernel_stack(t32_machine_t *machine, uint32_t kernel_sp)
+{
+    if (!machine || (kernel_sp & 3u) != 0 ||
+        !ram_range_valid(machine, kernel_sp - (kernel_sp >= T32_EXCEPTION_FRAME_SIZE ? T32_EXCEPTION_FRAME_SIZE : 0), T32_EXCEPTION_FRAME_SIZE) ||
+        machine->in_kernel_mode) return false;
+    machine->kernel_sp = kernel_sp;
+    machine->split_exception_stacks = true;
+    return true;
+}
+
+uint32_t t32_kernel_stack_pointer(const t32_machine_t *machine)
+{ return machine ? machine->kernel_sp : 0; }
+
+bool t32_in_kernel_mode(const t32_machine_t *machine)
+{ return machine && machine->in_kernel_mode; }
+
+bool t32_get_stack_context(const t32_machine_t *machine, t32_stack_context_t *out)
+{
+    if (!machine || !out || !machine->split_exception_stacks) return false;
+    out->user_sp = machine->in_kernel_mode ? machine->user_sp : machine->registers[T32_STACK_POINTER];
+    out->kernel_sp = machine->kernel_sp;
+    out->active_sp = machine->registers[T32_STACK_POINTER];
+    out->in_kernel_mode = machine->in_kernel_mode;
+    return true;
+}
+
+bool t32_set_stack_context(t32_machine_t *machine, const t32_stack_context_t *ctx)
+{
+    if (!machine || !ctx || !machine->split_exception_stacks ||
+        (ctx->active_sp & 3u) || (ctx->kernel_sp & 3u) ||
+        (ctx->user_sp & 3u) || ctx->kernel_sp < T32_EXCEPTION_FRAME_SIZE ||
+        !ram_range_valid(machine, ctx->kernel_sp - T32_EXCEPTION_FRAME_SIZE,
+                         T32_EXCEPTION_FRAME_SIZE) ||
+        (ctx->in_kernel_mode && !ram_range_valid(machine, ctx->active_sp, 4)))
+        return false;
+    machine->user_sp = ctx->user_sp;
+    machine->kernel_sp = ctx->kernel_sp;
+    machine->in_kernel_mode = ctx->in_kernel_mode;
+    machine->registers[T32_STACK_POINTER] = ctx->active_sp;
+    return true;
 }
 
 void t32_reset(t32_machine_t *machine)
@@ -746,11 +1026,22 @@ void t32_reset(t32_machine_t *machine)
     if (!machine)
         return;
     memset(machine->registers, 0, sizeof(machine->registers));
+    machine->process_bank = 0;
     memset(&machine->flags, 0, sizeof(machine->flags));
     machine->control = 0;
     machine->vbr = 0;
+    machine->cause = 0;
+    machine->split_exception_stacks = false;
+    machine->in_kernel_mode = false;
+    machine->kernel_sp = 0;
+    machine->user_sp = 0;
+    machine->timer_enabled = false;
+    machine->timer_interval = 0;
+    machine->timer_deadline = 0;
     memset(machine->video_memory, ' ', sizeof(machine->video_memory));
+    memset(machine->video_attributes, T32_VIDEO_DEFAULT_ATTR, sizeof(machine->video_attributes));
     machine->video_dirty = true;
+    machine->disk_device = 0;
     machine->disk_lba = 0;
     machine->disk_error = T32_DISK_ERROR_NONE;
     memset(machine->disk_buffer, 0, sizeof(machine->disk_buffer));
@@ -765,57 +1056,88 @@ void t32_reset(t32_machine_t *machine)
     machine->instruction_count = 0;
 }
 
-bool t32_disk_attach(t32_machine_t *machine, const char *path)
+bool t32_disk_attach_at(t32_machine_t *machine, unsigned device, const char *path)
 {
-    FILE *file;
-    long size;
+    vdisk_t *disk = NULL;
+    uint64_t size;
+    uint64_t sectors;
 
-    if (!machine || !path)
+    if (!machine || !path || device >= T32_DISK_MAX_DEVICES)
         return false;
-
-    file = fopen(path, "r+b");
-    if (!file)
+    if (vdisk_open(path, VDISK_FMT_AUTO, &disk) != 0 || !disk)
         return false;
-    if (fseek(file, 0, SEEK_END) != 0 || (size = ftell(file)) < 0 ||
-        fseek(file, 0, SEEK_SET) != 0 ||
-        (size % (long)T32_DISK_SECTOR_SIZE) != 0 ||
-        (unsigned long)size / T32_DISK_SECTOR_SIZE > UINT32_MAX) {
-        fclose(file);
+    size = vdisk_get_size(disk);
+    if (size < T32_DISK_SECTOR_SIZE || (size % T32_DISK_SECTOR_SIZE) != 0) {
+        vdisk_close(disk);
         return false;
     }
-
-    t32_disk_detach(machine);
-    machine->disk_file = file;
-    machine->disk_sector_count = (uint32_t)((unsigned long)size /
-                                             T32_DISK_SECTOR_SIZE);
-    machine->disk_lba = 0;
-    machine->disk_error = T32_DISK_ERROR_NONE;
-    memset(machine->disk_buffer, 0, sizeof(machine->disk_buffer));
+    sectors = size / T32_DISK_SECTOR_SIZE;
+    if (sectors > UINT32_MAX) {
+        vdisk_close(disk);
+        return false;
+    }
+    t32_disk_detach_at(machine, device);
+    machine->disks[device] = disk;
+    machine->disk_writable[device] = vdisk_is_writable(disk);
+    machine->disk_sector_count[device] = (uint32_t)sectors;
+    if (machine->disk_device == device) {
+        machine->disk_lba = 0;
+        machine->disk_error = T32_DISK_ERROR_NONE;
+        memset(machine->disk_buffer, 0, sizeof(machine->disk_buffer));
+    }
     return true;
 }
 
-void t32_disk_detach(t32_machine_t *machine)
+void t32_disk_detach_at(t32_machine_t *machine, unsigned device)
 {
-    if (!machine)
+    if (!machine || device >= T32_DISK_MAX_DEVICES)
         return;
-    if (machine->disk_file)
-        fclose(machine->disk_file);
-    machine->disk_file = NULL;
-    machine->disk_sector_count = 0;
-    machine->disk_lba = 0;
-    machine->disk_error = T32_DISK_ERROR_NONE;
-    memset(machine->disk_buffer, 0, sizeof(machine->disk_buffer));
+    if (machine->disks[device])
+        vdisk_close(machine->disks[device]);
+    machine->disks[device] = NULL;
+    /* A different image can be attached at the same device number. */
+    for (unsigned i = 0; i < 128u; ++i)
+        if (machine->disk_cache_valid[i] && machine->disk_cache_device[i] == device)
+            machine->disk_cache_valid[i] = false;
+    machine->disk_writable[device] = false;
+    machine->disk_sector_count[device] = 0;
+    if (machine->disk_device == device) {
+        machine->disk_lba = 0;
+        machine->disk_error = T32_DISK_ERROR_NONE;
+        memset(machine->disk_buffer, 0, sizeof(machine->disk_buffer));
+    }
 }
 
-bool t32_disk_is_attached(const t32_machine_t *machine)
+bool t32_disk_is_attached_at(const t32_machine_t *machine, unsigned device)
 {
-    return machine && machine->disk_file != NULL;
+    return machine && device < T32_DISK_MAX_DEVICES && machine->disks[device] != NULL;
 }
 
-uint32_t t32_disk_sector_count(const t32_machine_t *machine)
+uint32_t t32_disk_sector_count_at(const t32_machine_t *machine, unsigned device)
 {
-    return machine ? machine->disk_sector_count : 0;
+    return machine && device < T32_DISK_MAX_DEVICES ? machine->disk_sector_count[device] : 0;
 }
+
+bool t32_disk_attach(t32_machine_t *machine, const char *path)
+{
+    return t32_disk_attach_at(machine, 0, path);
+}
+void t32_disk_detach(t32_machine_t *machine) { t32_disk_detach_at(machine, 0); }
+bool t32_disk_is_attached(const t32_machine_t *machine) { return t32_disk_is_attached_at(machine, 0); }
+uint32_t t32_disk_sector_count(const t32_machine_t *machine) { return t32_disk_sector_count_at(machine, 0); }
+
+bool t32_net_attach(t32_machine_t *m,const char *host,uint16_t port,const char *name,const uint8_t mac[6])
+{
+    sy_client_t *c; sy_endpoint_t ep;
+    if (!m || !host || !name || !mac)
+        return false;
+    t32_net_detach(m);
+    c=sy_open(host,port,name); if(!c)return false;
+    if(sy_endpoint_create(c,name,mac,&ep)<0 || sy_subscribe(c,ep.endpoint_id,0)<0){sy_close(c);return false;}
+    m->net_client=c;m->net_endpoint=ep;memcpy(m->net_mac,ep.mac,6);m->net_error=0;m->net_tx_len=0;m->net_rx_len=0;return true;
+}
+void t32_net_detach(t32_machine_t *m){if(!m)return;if(m->net_client)sy_close(m->net_client);m->net_client=NULL;memset(&m->net_endpoint,0,sizeof(m->net_endpoint));memset(m->net_mac,0,6);m->net_tx_len=m->net_rx_len=m->net_error=0;}
+bool t32_net_is_attached(const t32_machine_t *m){return m&&m->net_client!=NULL;}
 
 bool t32_load_file(t32_machine_t *machine, const char *path, uint32_t address)
 {
@@ -859,13 +1181,32 @@ bool t32_read_memory(const t32_machine_t *machine, uint32_t address,
     if (!machine || !buffer)
         return false;
 
+    if (process_mmio_valid(address, length, NULL))
+        return process_mmio_read((t32_machine_t *)machine, address, buffer, length);
+
+    if (machine->process_bank != 0 && process_window_valid(address, length, &offset)) {
+        memcpy(buffer, machine->process_banks[machine->process_bank] + offset, length);
+        return true;
+    }
+
     if (video_range_valid(address, length, &offset)) {
         memcpy(buffer, machine->video_memory + offset, length);
         return true;
     }
 
+    if (attr_range_valid(address, length, &offset)) {
+        memcpy(buffer, machine->video_attributes+offset, length);
+        return true;
+    }
+
     if (disk_range_valid(address, length, NULL))
         return disk_mmio_read(machine, address, buffer, length);
+
+    if (net_range_valid(address, length, NULL))
+        return net_mmio_read((t32_machine_t *)machine, address, buffer, length);
+
+    if (timer_range_valid(address, length, NULL))
+        return timer_read(machine, address, buffer, length);
 
     if (keyboard_range_valid(address, length, NULL))
         return keyboard_read((t32_machine_t *)machine, address, buffer, length);
@@ -891,16 +1232,43 @@ bool t32_write_memory(t32_machine_t *machine, uint32_t address,
     if (!machine || !buffer)
         return false;
 
+    if (process_mmio_valid(address, length, NULL))
+        return process_mmio_write(machine, address, buffer, length);
+
+    if (machine->process_bank != 0 && process_window_valid(address, length, &offset)) {
+        memcpy(machine->process_banks[machine->process_bank] + offset, buffer, length);
+        return true;
+    }
+
     if (video_range_valid(address, length, &offset)) {
         if (memcmp(machine->video_memory + offset, buffer, length) != 0) {
             memcpy(machine->video_memory + offset, buffer, length);
-            machine->video_dirty = true;
+            /* Spinner repaint experiment: suppress dirty notification for
+             * the two fixed animation cells (row 2/3, column 48).
+             * All other console updates still request repaint. */
+            if (!(length == 1 && (offset == 127 || offset == 207)))
+                machine->video_dirty = true;
+        }
+        return true;
+    }
+
+    if (attr_range_valid(address, length, &offset)) {
+        if (memcmp(machine->video_attributes+offset, buffer, length)!=0) {
+            memcpy(machine->video_attributes+offset, buffer, length);
+            if (!(length == 1 && (offset == 127 || offset == 207)))
+                machine->video_dirty=true;
         }
         return true;
     }
 
     if (disk_range_valid(address, length, NULL))
         return disk_mmio_write(machine, address, buffer, length);
+
+    if (net_range_valid(address, length, NULL))
+        return net_mmio_write(machine, address, buffer, length);
+
+    if (timer_range_valid(address, length, NULL))
+        return timer_write(machine, address, buffer, length);
 
     if (rtc_range_valid(address, length, NULL))
         return false;
@@ -1072,6 +1440,13 @@ static bool instruction_encoding_mask(uint8_t opcode, uint32_t *mask)
         allowed = 0xffff0000u; /* opcode + rd + ra */
         break;
 
+    case T32_OPCODE_LDWO:
+    case T32_OPCODE_STWO:
+    case T32_OPCODE_ADDS:
+    case T32_OPCODE_SUBS:
+        allowed = 0xffffffffu; /* opcode, rd, ra, signed imm12 */
+        break;
+
     case T32_OPCODE_STB:
     case T32_OPCODE_STH:
     case T32_OPCODE_STW:
@@ -1079,6 +1454,12 @@ static bool instruction_encoding_mask(uint8_t opcode, uint32_t *mask)
         allowed = 0xff0ff000u; /* opcode + ra + rb */
         break;
 
+    case T32_OPCODE_SEQ:
+    case T32_OPCODE_SNE:
+    case T32_OPCODE_SLT:
+    case T32_OPCODE_SLTU:
+    case T32_OPCODE_SLE:
+    case T32_OPCODE_SLEU:
     case T32_OPCODE_ADD:
     case T32_OPCODE_SUB:
     case T32_OPCODE_MUL:
@@ -1124,6 +1505,19 @@ t32_step_result_t t32_step(t32_machine_t *machine)
         return T32_STEP_FAULT;
 
     machine->state = T32_STATE_RUNNING;
+
+    if (machine->timer_enabled && machine->timer_interval != 0 &&
+        (machine->control & T32_CONTROL_IE) != 0 &&
+        machine->instruction_count >= machine->timer_deadline) {
+        if (!exception_push_frame(machine, machine->pc))
+            return memory_fault(machine, "IRQ exception frame write",
+                                machine->registers[T32_STACK_POINTER]);
+        machine->control &= ~T32_CONTROL_IE;
+        machine->cause = 2;
+        machine->pc = machine->vbr;
+        machine->timer_deadline = machine->instruction_count + machine->timer_interval;
+    }
+
     if (!fetch_u32(machine, machine->pc, &instruction)) {
         set_fault(machine, "instruction fetch outside memory");
         return T32_STEP_FAULT;
@@ -1178,6 +1572,7 @@ t32_step_result_t t32_step(t32_machine_t *machine)
             return memory_fault(machine, "SVC exception frame write",
                                 machine->registers[T32_STACK_POINTER]);
         machine->control &= ~T32_CONTROL_IE;
+        machine->cause = 1;
         machine->pc = machine->vbr + T32_SVC_VECTOR_OFFSET;
         break;
 
@@ -1193,6 +1588,12 @@ t32_step_result_t t32_step(t32_machine_t *machine)
                                      T32_CONTROL_WRITABLE_MASK;
         } else if (ra == T32_SYSREG_VBR) {
             machine->registers[rd] = machine->vbr;
+        } else if (ra == T32_SYSREG_CAUSE) {
+            machine->registers[rd] = machine->cause;
+        } else if (ra == T32_SYSREG_KSP) {
+            machine->registers[rd] = machine->kernel_sp;
+        } else if (ra == T32_SYSREG_USP) {
+            machine->registers[rd] = machine->in_kernel_mode ? machine->user_sp : machine->registers[T32_STACK_POINTER];
         } else {
             char reason[128];
             snprintf(reason, sizeof(reason),
@@ -1211,6 +1612,29 @@ t32_step_result_t t32_step(t32_machine_t *machine)
         } else if (rd == T32_SYSREG_VBR) {
             machine->vbr = machine->registers[ra] &
                            ~(T32_VBR_ALIGNMENT - UINT32_C(1));
+        } else if (rd == T32_SYSREG_KSP) {
+            uint32_t sp = machine->registers[ra];
+            if (!machine->in_kernel_mode && machine->split_exception_stacks) {
+                set_fault(machine, "KSP write outside supervisor mode");
+                return T32_STEP_FAULT;
+            }
+            if ((sp & 3u) || sp < T32_EXCEPTION_FRAME_SIZE ||
+                !ram_range_valid(machine, sp - T32_EXCEPTION_FRAME_SIZE, T32_EXCEPTION_FRAME_SIZE)) {
+                set_fault(machine, "invalid KSP");
+                return T32_STEP_FAULT;
+            }
+            machine->kernel_sp = sp;
+            machine->split_exception_stacks = true;
+        } else if (rd == T32_SYSREG_USP) {
+            if (!machine->in_kernel_mode || !machine->split_exception_stacks) {
+                set_fault(machine, "USP write outside supervisor mode");
+                return T32_STEP_FAULT;
+            }
+            if (machine->registers[ra] & 3u) {
+                set_fault(machine, "unaligned USP");
+                return T32_STEP_FAULT;
+            }
+            machine->user_sp = machine->registers[ra];
         } else {
             char reason[128];
             snprintf(reason, sizeof(reason),
@@ -1271,6 +1695,47 @@ t32_step_result_t t32_step(t32_machine_t *machine)
         address = machine->registers[ra];
         if (!store_u32(machine, address, machine->registers[rb]))
             return memory_fault(machine, "STW write", address);
+        break;
+
+    case T32_OPCODE_LDWO: {
+        int32_t disp = (int32_t)(instruction & 0xfffu);
+        if (disp & 0x800) disp -= 0x1000;
+        address = machine->registers[ra] + (uint32_t)disp;
+        if (!fetch_u32(machine, address, &machine->registers[rd]))
+            return memory_fault(machine, "LDWO read", address);
+        break;
+    }
+    case T32_OPCODE_STWO: {
+        int32_t disp = (int32_t)(instruction & 0xfffu);
+        if (disp & 0x800) disp -= 0x1000;
+        address = machine->registers[ra] + (uint32_t)disp;
+        if (!store_u32(machine, address, machine->registers[rd]))
+            return memory_fault(machine, "STWO write", address);
+        break;
+    }
+    case T32_OPCODE_SEQ:
+        machine->registers[rd] = machine->registers[ra] == machine->registers[rb];
+        break;
+    case T32_OPCODE_SNE:
+        machine->registers[rd] = machine->registers[ra] != machine->registers[rb];
+        break;
+    case T32_OPCODE_SLT:
+        machine->registers[rd] = (int32_t)machine->registers[ra] < (int32_t)machine->registers[rb];
+        break;
+    case T32_OPCODE_SLTU:
+        machine->registers[rd] = machine->registers[ra] < machine->registers[rb];
+        break;
+    case T32_OPCODE_SLE:
+        machine->registers[rd] = (int32_t)machine->registers[ra] <= (int32_t)machine->registers[rb];
+        break;
+    case T32_OPCODE_SLEU:
+        machine->registers[rd] = machine->registers[ra] <= machine->registers[rb];
+        break;
+    case T32_OPCODE_ADDS:
+        machine->registers[rd] = machine->registers[ra] + (uint32_t)((instruction & 0x800u) ? (int32_t)(instruction & 0xfffu) - 4096 : (int32_t)(instruction & 0xfffu));
+        break;
+    case T32_OPCODE_SUBS:
+        machine->registers[rd] = machine->registers[ra] - (uint32_t)((instruction & 0x800u) ? (int32_t)(instruction & 0xfffu) - 4096 : (int32_t)(instruction & 0xfffu));
         break;
 
     case T32_OPCODE_ADD:
@@ -1508,5 +1973,11 @@ t32_step_result_t t32_run(t32_machine_t *machine, uint64_t instruction_limit)
         executed++;
         if (step_result != T32_STEP_OK)
             return step_result;
+        if (machine->platform_power_off_requested) {
+            machine->state = T32_STATE_HALTED;
+            snprintf(machine->halt_reason, sizeof(machine->halt_reason),
+                     "platform power off requested");
+            return T32_STEP_HALTED;
+        }
     }
 }

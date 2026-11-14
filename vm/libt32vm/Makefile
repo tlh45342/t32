@@ -25,7 +25,7 @@ ifeq ($(OS),Windows_NT)
 	LIBDIR ?= $(PREFIX)/lib
 	INCLUDEDIR ?= $(PREFIX)/include
 
-	MKDIR_P = if not exist "$(subst /,\,$1)" mkdir "$(subst /,\,$1)"
+	MKDIR_P = if exist "$(subst /,\,$1)" (echo directory exists>NUL) else (mkdir "$(subst /,\,$1)")
 	RM_RF = if exist "$(subst /,\,$1)" rmdir /S /Q "$(subst /,\,$1)"
 	COPY_FILE = copy /Y "$(subst /,\,$1)" "$(subst /,\,$2)" >NUL
 else
@@ -42,7 +42,7 @@ else
 	COPY_FILE = cp -f "$1" "$2"
 endif
 
-CPPFLAGS ?= -I$(INC_DIR)
+CPPFLAGS ?= -I$(INC_DIR) -I$(INCLUDEDIR)
 ifneq ($(OS),Windows_NT)
 	CPPFLAGS += -D_POSIX_C_SOURCE=200809L
 endif
@@ -52,8 +52,16 @@ CFLAGS ?= -std=c11 -Wall -Wextra -Wpedantic -O2
 LIBT32VM := $(LIB_DIR)/libt32vm.a
 CORE_OBJECT := $(BUILD_DIR)/t32.o
 TEST_BIN := $(BUILD_DIR)/test_libt32vm$(EXEEXT)
+NET_TEST_BIN := $(BUILD_DIR)/test_network$(EXEEXT)
+NET_MULTI_TEST_BIN := $(BUILD_DIR)/test_network_multi$(EXEEXT)
+SOCKLIBS :=
+ifeq ($(OS),Windows_NT)
+SOCKLIBS := -lws2_32
+endif
+VDISK_LIB := $(LIBDIR)/libvdisk.a
+SY_LIB := $(LIBDIR)/libsy.a
 
-.PHONY: all test install clean rebuild
+.PHONY: all test test-network test-network-multi install clean rebuild
 
 all: $(LIBT32VM)
 
@@ -67,12 +75,26 @@ $(CORE_OBJECT): $(SRC_DIR)/t32.c $(INC_DIR)/t32.h $(INC_DIR)/t32_opcodes.h
 
 $(TEST_BIN): $(TEST_DIR)/test_libt32vm.c $(LIBT32VM)
 	@$(call MKDIR_P,$(BUILD_DIR))
-	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LIBT32VM) -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LIBT32VM) $(VDISK_LIB) $(SY_LIB) $(SOCKLIBS) -o $@
 
 test: $(TEST_BIN)
 	"$(TEST_BIN)"
 
-install: all
+$(NET_TEST_BIN): $(TEST_DIR)/test_network.c $(LIBT32VM)
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LIBT32VM) $(VDISK_LIB) $(SY_LIB) $(SOCKLIBS) -o $@
+
+test-network: $(NET_TEST_BIN)
+	"$(NET_TEST_BIN)" $(SY_HOST)
+
+$(NET_MULTI_TEST_BIN): $(TEST_DIR)/test_network_multi.c $(LIBT32VM)
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LIBT32VM) $(VDISK_LIB) $(SY_LIB) $(SOCKLIBS) -o $@
+
+test-network-multi: $(NET_MULTI_TEST_BIN)
+	"$(NET_MULTI_TEST_BIN)" $(SY_HOST)
+
+install:
 	@$(call MKDIR_P,$(LIBDIR))
 	@$(call MKDIR_P,$(INCLUDEDIR))
 	@$(call COPY_FILE,$(LIBT32VM),$(LIBDIR)/libt32vm.a)

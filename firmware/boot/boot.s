@@ -1,4 +1,4 @@
-; T32 BOOT 0.0.4
+; T32 BOOT 0.0.5
 ;
 ; Boot ABI v0.2 consumer and NEXT.BIN stage-3 loader.
 ;
@@ -133,7 +133,7 @@ start:
     jnz  r1, bad_bootinfo
 
     ; Prove the firmware service boundary: read disk0 LBA 0 through BIOS into
-    ; ordinary RAM, then validate the T32D fingerprint there.
+    ; ordinary RAM, then validate the SIMPLE-FLAT fingerprint there.
     movi r0, 0
     movi r1, 0
     movi r2, 0x00003000
@@ -142,14 +142,14 @@ start:
 
     movi r3, 0x00003000
     ldw  r1, [r3]
-    movi r2, 0x44323354
+    movi r2, 0x544C4653
     xor  r1, r1, r2
     jnz  r1, bios_service_failed
 
     ; Make the stage-2 handoff visible before loading the next stage.
     call show_boot_status
 
-    ; Use only the BIOS disk service from this point forward. Parse the T32D
+    ; Use only the BIOS disk service from this point forward. Parse the SIMPLE-FLAT
     ; header copied into ordinary RAM and locate NEXT.BIN in the fixed v0.1
     ; directory. r8-r14 survive BIOS service calls by contract.
     movi r3, 0x00003010
@@ -216,6 +216,8 @@ next_load_sector:
     subi r12, r12, 1
     jnz  r12, next_load_sector
 
+    ; Stage3 inherits the cursor already published by show_boot_status.
+
     ; Stage-3 ABI v0.1 mirrors the firmware handoff: r0 points to Bootinfo.
     movi r0, 0x00002000
     jmp  0x00020000
@@ -236,28 +238,22 @@ bootinfo_valid:
 ;   Displays the BOOT/Bootinfo/service checkpoint without changing the
 ;   stage-3 loader's callee-saved state.
 show_boot_status:
-    ; Preserve the BIOS identification line at row 0.
-    ; BOOT owns rows 1-4 of the startup trace.
-    movi r4, 0x900000A0
+    ; Inherit the cursor published by BIOS.  BOOT no longer owns guessed rows.
+    movi r3, 0x00002F00
+    ldw  r4, [r3]
+    jnz  r4, show_boot_cursor_ready
+    movi r4, 0x90000050
+show_boot_cursor_ready:
     movi r0, msg_banner
     call print_string
+    call cursor_next_line
 
-    movi r4, 0x90000140
     movi r0, msg_bootinfo_ok
     call print_string
+    call cursor_next_line
 
-    mov  r1, r7
-    movi r2, 2
-    and  r1, r1, r2
-    jz   r1, show_skip_service_banner
-    movi r4, 0x900001E0
-    movi r0, msg_bios_service_ok
-    call print_string
-
-show_skip_service_banner:
-    movi r4, 0x90000280
-    movi r0, msg_hello
-    call print_string
+    ; BIOS service validation still happens above, but the successful
+    ; service checkpoint is intentionally quiet on the normal boot screen.
     ret
 
 next_bad_format:
@@ -296,19 +292,27 @@ print_string:
     addi r4, r4, 1
     jmp  print_string
 print_string_done:
+    movi r3, 0x00002F00
+    stw  r4, [r3]
+    ret
+
+cursor_next_line:
+    movi r1, 0x90000000
+    sub  r2, r4, r1
+    movi r3, 80
+    div  r2, r2, r3
+    addi r2, r2, 1
+    mul  r2, r2, r3
+    add  r4, r1, r2
+    movi r3, 0x00002F00
+    stw  r4, [r3]
     ret
 
 msg_banner:
-    .ascii "T32 BOOT 0.0.4"
+    .ascii "T32 BOOT 0.0.5"
     .byte 0
 msg_bootinfo_ok:
     .ascii "BOOTINFO v0.2 OK"
-    .byte 0
-msg_bios_service_ok:
-    .ascii "BIOS DISK SERVICE v0.1 OK"
-    .byte 0
-msg_hello:
-    .ascii "Hello from BOOT.BIN"
     .byte 0
 msg_bad_bootinfo:
     .ascii "BOOTINFO v0.2 INVALID"
@@ -319,7 +323,7 @@ msg_bad_service:
     .byte 0
 
 msg_next_bad_format:
-    .ascii "T32D DIRECTORY INVALID"
+    .ascii "SIMPLE-FLAT DIRECTORY INVALID"
     .byte 0
 msg_next_not_found:
     .ascii "NEXT.BIN NOT FOUND"

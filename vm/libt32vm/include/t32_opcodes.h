@@ -49,7 +49,19 @@ typedef enum {
     T32_OPCODE_PUSH  = 0x30,
     T32_OPCODE_POP   = 0x31,
     T32_OPCODE_CALL  = 0x32,
-    T32_OPCODE_RET   = 0x33
+    T32_OPCODE_RET   = 0x33,
+
+    /* T32+ experimental, version 1: signed imm12 in bits 11..0 */
+    T32_OPCODE_LDWO  = 0x34,
+    T32_OPCODE_STWO  = 0x35,
+    T32_OPCODE_SEQ   = 0x36,
+    T32_OPCODE_SNE   = 0x37,
+    T32_OPCODE_SLT   = 0x38,
+    T32_OPCODE_SLTU  = 0x39,
+    T32_OPCODE_SLE   = 0x3A,
+    T32_OPCODE_SLEU  = 0x3B,
+    T32_OPCODE_ADDS  = 0x3C,
+    T32_OPCODE_SUBS  = 0x3D
 } t32_opcode_t;
 
 const char *t32_opcode_name(uint8_t opcode);

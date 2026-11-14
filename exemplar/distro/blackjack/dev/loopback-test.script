@@ -1,0 +1,8 @@
+use -i build/loopback-test.img /dev/a
+partscan /dev/a
+mount /dev/a1 /
+lcp build/blackjack.bin /boot/kernel
+lcp build/ip.bin /usr/sbin/ip
+lcp build/netdev.bin /usr/local/bin/netdev
+stat /boot/kernel
+stat /usr/local/bin/netdev

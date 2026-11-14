@@ -1,0 +1,8 @@
+create build/ext2-indirect.img 16M
+use -i build/ext2-indirect.img /dev/a
+mkfs.ext2 /dev/a
+mount /dev/a /
+mkdir /boot
+lcp hardkernel/kernel-large.bin /boot/kernel
+ls -lah /boot
+stat /boot/kernel

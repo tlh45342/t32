@@ -27,7 +27,9 @@
     "src/string/strncmp.s",
     "src/string/strncpy.s",
     "src/string/strrev.s",
-    "src/string/strstr.s"
+    "src/string/strstr.s",
+    "src/io/blackjack_syscalls.s",
+    "src/io/blackjack_extra.s"
   ],
   "archive_format": "T32AR 1.0",
   "abi": "T32 ABI 0.1"

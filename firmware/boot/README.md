@@ -1,4 +1,4 @@
-# T32 BOOT 0.0.4
+# T32 BOOT 0.0.5
 
 `BOOT.BIN` is the T32 second-stage loader and Bootinfo v0.2 consumer.
 
@@ -35,10 +35,9 @@ entry address are both `0x00020000`.
 A successful integrated boot leaves the visible checkpoints:
 
 ```text
-T32 BOOT 0.0.4
+T32 BOOT 0.0.5
 BOOTINFO v0.2 OK
 BIOS DISK SERVICE v0.1 OK
-Hello from BOOT.BIN
 T32 STAGE3 0.0.1
 NEXT.BIN loaded by BOOT.BIN
 Bootinfo v0.2 handoff OK

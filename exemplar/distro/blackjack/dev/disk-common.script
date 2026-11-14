@@ -1,0 +1,74 @@
+mkdir /boot
+mkdir /bin
+mkdir /etc
+mkdir /root
+mkdir /var
+mkdir /var/empty
+mkdir /dev
+mknod /dev/console c 5 1
+mknod /dev/null c 1 3
+mknod /dev/zero c 1 5
+mknod /dev/tty c 5 0
+mkdir /sbin
+mkdir /usr
+mkdir /usr/bin
+mkdir /usr/sbin
+mkdir /usr/local
+mkdir /usr/local/bin
+lcp build/blackjack.bin /boot/kernel
+lcp rootfs/etc/motd /etc/motd
+lcp rootfs/etc/passwd /etc/passwd
+lcp rootfs/etc/group /etc/group
+mkdir /etc/myinit
+mkdir /etc/myinit/services
+lcp rootfs/etc/myinit/services/named.service /etc/myinit/services/named.service
+lcp rootfs/etc/os-release /etc/os-release
+lcp network/dns/resolv.conf /etc/resolv.conf
+mkdir /etc/named
+mkdir /etc/named/zones
+lcp network/dns/named.conf /etc/named/named.conf
+lcp network/dns/zones/example.local.zone /etc/named/zones/example.local.zone
+lcp network/dns/zones/google.com.zone /etc/named/zones/google.com.zone
+lcp network/dns/zones/cnn.com.zone /etc/named/zones/cnn.com.zone
+lcp build/hello.bin /usr/local/bin/hello
+lcp build/hello-crt0.bin /usr/local/bin/hello-crt0
+lcp build/stackprobe.bin /usr/local/bin/stackprobe
+lcp build/ansitest.bin /usr/local/bin/ansitest
+lcp build/netprobe.bin /usr/local/bin/netprobe
+lcp build/netdev.bin /usr/local/bin/netdev
+lcp build/netstat.bin /usr/bin/netstat
+lcp build/ping.bin /bin/ping
+lcp build/named.bin /usr/sbin/named
+lcp build/nslookup.bin /usr/bin/nslookup
+lcp build/test-receive.bin /usr/local/bin/test-receive
+lcp build/test-send.bin /usr/local/bin/test-send
+lcp build/spin1.bin /usr/local/bin/spin1
+lcp build/spin2.bin /usr/local/bin/spin2
+lcp build/ip.bin /usr/sbin/ip
+lcp build/route.bin /usr/sbin/route
+lcp build/arp.bin /usr/sbin/arp
+lcp build/ifup.bin /sbin/ifup
+lcp build/ifdown.bin /sbin/ifdown
+lcp build/cpubench.bin /usr/local/bin/cpubench
+lcp build/dhrystone.bin /usr/local/bin/dhrystone
+lcp build/fdtest.bin /usr/local/bin/fdtest
+lcp build/ttyreadtest.bin /usr/local/bin/ttyreadtest
+lcp build/spawntest.bin /usr/local/bin/spawntest
+lcp build/cwdchild.bin /usr/local/bin/cwdchild
+lcp build/cwdchild.bin /usr/local/bin/cwdchild
+lcp build/sh.bin /bin/sh
+lcp build/ps.bin /bin/ps
+lcp build/getpid.bin /usr/local/bin/getpid
+lcp build/lsblk.bin /usr/local/bin/lsblk
+lcp build/ntpd.bin /usr/local/bin/ntpd
+lcp build/mem.bin /bin/mem
+lcp build/vi.bin /usr/bin/vi
+lcp build/vim.bin /usr/bin/vim
+lcp build/worker1.bin /usr/local/bin/worker1
+lcp build/worker2.bin /usr/local/bin/worker2
+lcp build/worker2-sched.bin /usr/local/bin/.worker2-sched
+# Install core utilities through Guppy package manager, with dpkg metadata.
+pkg install local:build/coreutils.deb /
+pkg install local:build/linux-util.deb /
+# Install all ANSI color tools and ansi-colors diagnostic via Guppy package manager.
+pkg install local:build/ansi-colors_0.0.1_t32.deb /

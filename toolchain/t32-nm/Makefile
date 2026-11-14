@@ -17,7 +17,7 @@ $(OBJECT): $(SOURCE)
 test: $(TARGET)
 	python tests/run_tests.py
 
-install: $(TARGET)
+install:
 	@if not exist "$(USERPROFILE)\.local\bin" mkdir "$(USERPROFILE)\.local\bin"
 	copy /Y $(TARGET) "$(USERPROFILE)\.local\bin\$(TARGET)"
 	@echo Installed $(TARGET) to $(USERPROFILE)\.local\bin

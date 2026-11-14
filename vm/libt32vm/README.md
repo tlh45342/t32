@@ -64,3 +64,38 @@ The VM exposes a minimal read-only real-time clock at `0x90003000`:
 The RTC deliberately exposes time, not formatting. Guest software can convert
 the epoch value into calendar fields. Writes are rejected. A separate monotonic
 timer/performance counter belongs to the next device contract.
+
+## Experimental Switchyard NIC (Phase 2)
+
+The first T32 network device is a polling raw-Ethernet MMIO NIC.  The host side
+uses installed `libsy.a`; the guest sees only the NIC.  There is intentionally
+no ARP/IP/UDP implementation in libt32vm.
+
+MMIO base: `0x90005000` (`T3N1`).  TX and RX each have a 1518-byte frame buffer.
+The initial contract supports SEND, RX_READY, and RX_ACK; interrupts are deferred.
+
+For the development probe, install `vm/tools/libsy` first, start Switchyard, then
+run a libsy listener and the libt32vm network test.  The test VM uses the temporary
+MAC `02:53:59:00:02:01` and sends EtherType `0x88B5` with payload
+`HELLO FROM T32 NIC` to `02:53:59:00:01:01`.
+
+Windows example:
+
+    cd vm\tools\libsy
+    make clean
+    make
+    make install
+
+    rem shell 1
+    sy-test listen 192.168.150.111
+
+    rem shell 2
+    cd vm\libt32vm
+    make clean
+    make
+    make test
+    make test-network SY_HOST=192.168.150.111
+
+`t32-run --net 192.168.150.111` also attaches the same temporary development NIC.
+The hard-coded MAC is scaffolding only; persistent per-VM MAC configuration belongs
+in VM Manager in a later phase.

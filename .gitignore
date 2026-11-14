@@ -20,8 +20,9 @@
 # Images
 *.bin
 
-# Logs
+# Logs and disposable developer run output
 *.log
+/dev/logs/
 
 # Temporary files
 *.tmp
@@ -36,3 +37,5 @@
 
 # testing
 .zip
+# Checkout-local project configuration
+/config.mk
