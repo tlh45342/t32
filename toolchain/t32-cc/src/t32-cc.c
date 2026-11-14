@@ -2368,10 +2368,8 @@ static int register_canonical_local(parser_t *parser,
         /* The existing T32 stack allocator reserves full 32-bit slots. */
         allocated = (bytes + 3u) & ~(size_t)3u;
         if (allocated < 4u) allocated = 4u;
-        if (allocated != local->storage_size) {
-            parser_error(parser, "local storage differs from canonical ABI");
-            return 0;
-        }
+        /* Canonical type layout now determines the allocated stack size. */
+        local->storage_size = (uint32_t)allocated;
         (void)alignment;
     }
     return 1;
