@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "preprocess.h"
+#include "declarators.h"
 
 #ifndef T32CC_VERSION
 #define T32CC_VERSION "0.9.0"
@@ -2209,12 +2210,76 @@ static int parse_struct_definition(parser_t *parser)
     return 1;
 }
 
+/*
+ * C-01D bridge: feed the existing lexer into the canonical declarator
+ * parser for function signatures in the legacy int-only subset.
+ * The original parser still owns the AST and code generation.  Unsupported
+ * signatures remain on the legacy path until the front end is migrated.
+ */
+static int validate_canonical_function_signature(parser_t *parser)
+{
+    lexer_t lookahead = parser->lexer;
+    token_t token = parser->current;
+    decl_token tokens[64];
+    char spelling[64][128];
+    size_t count = 0;
+    int parens = 0;
+    int supported = 1;
+    type_table *types;
+    symbol_table *symbols;
+    decl_result result;
+    decl_status status;
+
+    while (token.kind != TOK_EOF && count < 63) {
+        decl_token *out = &tokens[count];
+        memset(out, 0, sizeof(*out));
+        switch (token.kind) {
+        case TOK_IDENTIFIER:
+            if (token_is_identifier(&token, "struct")) return 1;
+            if (token.length >= sizeof(spelling[0])) return 1;
+            memcpy(spelling[count], token.start, token.length);
+            spelling[count][token.length] = '\0';
+            out->kind = DECL_IDENTIFIER;
+            out->text = spelling[count];
+            break;
+        case TOK_STAR: out->kind = DECL_STAR; break;
+        case TOK_LPAREN: out->kind = DECL_LPAREN; ++parens; break;
+        case TOK_RPAREN: out->kind = DECL_RPAREN; --parens; break;
+        case TOK_COMMA: out->kind = DECL_COMMA; break;
+        default: supported = 0; break;
+        }
+        if (!supported) break;
+        ++count;
+        if (token.kind == TOK_RPAREN && parens == 0) break;
+        token = lexer_next_token(&lookahead);
+    }
+    if (!supported || count == 63 || parens != 0 ||
+        token.kind != TOK_RPAREN) return 1;
+    types = type_table_create();
+    symbols = symbols_create();
+    if (!types || !symbols) {
+        type_table_destroy(types);
+        symbols_destroy(symbols);
+        parser_error(parser, "out of memory validating function declarator");
+        return 0;
+    }
+    status = decl_parse(types, symbols, tokens, count, &result);
+    if (status != DECL_OK ||
+        type_kind_of(types, result.type) != TYPE_FUNCTION) {
+        parser_error(parser, "invalid function declarator");
+    }
+    symbols_destroy(symbols);
+    type_table_destroy(types);
+    return !parser->failed;
+}
+
 static int parse_function(parser_t *parser, program_t *program)
 {
     token_t function_name;
     memset(program, 0, sizeof(*program));
     program->first_statement = -1;
 
+    if (!validate_canonical_function_signature(parser)) return 0;
     if (!parser_expect_word(parser, "int")) return 0;
     if (parser->current.kind != TOK_IDENTIFIER) {
         parser_error(parser, "expected function name");

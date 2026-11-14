@@ -94,6 +94,7 @@ test-types: $(BUILD_DIR)/test_types$(EXEEXT)
 	./$(BUILD_DIR)/test_types$(EXEEXT)
 
 test: $(TARGET) test-types test-symbols test-declarators
+	$(PYTHON) $(TEST_DIR)/test_c01d_bridge.py ./$(TARGET)
 	$(PYTHON) $(TEST_DIR)/run_tests.py ./$(TARGET)
 	$(PYTHON) $(TEST_DIR)/test_preprocess.py ./$(TARGET)
 
