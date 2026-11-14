@@ -19,6 +19,23 @@ cases = {
         "struct Layout { char a; int b; char c; };\n"
         "int main(void) { struct Layout value; return 0; }\n"
     ),
+    "canonical-int-array-expression": (
+        "int main(void) { int words[3]; words[0] = 7; return words[0]; }\n"
+    ),
+    "canonical-char-array-expression": (
+        "int main(void) { char bytes[7]; bytes[0] = 65; return bytes[0]; }\n"
+    ),
+    "canonical-address-and-deref": (
+        "int main(void) { int x; int *p; x = 7; p = &x; return *p; }\n"
+    ),
+    "canonical-dot-member-read-write": (
+        "struct Pair { char c; int x; };\n"
+        "int main(void) { struct Pair p; p.x = 19; return p.x; }\n"
+    ),
+    "canonical-arrow-member-read-write": (
+        "struct Pair { char c; int x; };\n"
+        "int get(struct Pair *p) { p->x = 19; return p->x; }\n"
+    ),
 }
 
 with tempfile.TemporaryDirectory(prefix="t32-c01d-") as directory:

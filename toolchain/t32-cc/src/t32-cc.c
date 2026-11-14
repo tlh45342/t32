@@ -710,15 +710,12 @@ static int token_matches_name(const token_t *token, const char *name);
 typedef struct {
     char name[64];
     int is_char;
-    uint32_t offset;
-    uint32_t size;
 } struct_member_t;
 
 typedef struct {
     char name[64];
     struct_member_t members[MAX_STRUCT_MEMBERS];
     size_t member_count;
-    uint32_t size;
 } struct_def_t;
 
 static struct_def_t struct_defs[MAX_STRUCTS];
@@ -734,20 +731,9 @@ static int find_struct_by_name(const token_t *token)
     return -1;
 }
 
-static int find_struct_member(int struct_index, const token_t *token)
-{
-    size_t i;
-    if (struct_index < 0 || (size_t)struct_index >= struct_def_count)
-        return -1;
-    for (i = 0; i < struct_defs[struct_index].member_count; ++i) {
-        if (token_matches_name(token, struct_defs[struct_index].members[i].name))
-            return (int)i;
-    }
-    return -1;
-}
-
 typedef struct {
     char function_name[64];
+    const type_table *types; /* borrowed from translation unit */
     int is_main;
     size_t parameter_count;
     local_t *locals;
@@ -761,6 +747,41 @@ typedef struct {
     expression_t return_expression;
     uint32_t frame_bytes;
 } program_t;
+
+/*
+ * Resolve aggregate member information exclusively from canonical types.
+ * The legacy AST keeps byte offsets for the backend, but no longer reads
+ * the old struct member table when compiling expressions or stores.
+ */
+static int canonical_member_info(const program_t *program,
+                                 const local_t *local,
+                                 const token_t *member_token,
+                                 uint32_t *offset, int *byte_access)
+{
+    type_id tag = local->canonical_type;
+    size_t i;
+    if (type_kind_of(program->types, tag) == TYPE_POINTER)
+        tag = type_referent(program->types, tag);
+    if (type_kind_of(program->types, tag) != TYPE_STRUCT)
+        return 0;
+    for (i = 0; i < type_member_count(program->types, tag); ++i) {
+        const char *name = NULL;
+        type_id member_type = TYPE_INVALID;
+        size_t member_offset = 0;
+        if (type_member(program->types, tag, i, &name,
+                        &member_type, &member_offset) != TYPE_OK)
+            return 0;
+        if (token_matches_name(member_token, name)) {
+            if (member_offset > UINT32_MAX)
+                return 0;
+            *offset = (uint32_t)member_offset;
+            *byte_access = type_kind_of(program->types, member_type)
+                == TYPE_CHAR;
+            return 1;
+        }
+    }
+    return 0;
+}
 
 typedef struct {
     char name[64];
@@ -992,8 +1013,8 @@ static int parse_primary(
         parser_peek_token(parser).kind == TOK_ARROW) {
         token_t pointer_name = parser->current;
         int local_index = find_local(program, &pointer_name);
-        int member_index;
-        const struct_member_t *member;
+        uint32_t member_offset;
+        int member_is_char;
 
         if (local_index < 0 ||
             !program->locals[local_index].is_struct ||
@@ -1010,21 +1031,18 @@ static int parse_primary(
             return -1;
         }
 
-        member_index = find_struct_member(
-            program->locals[local_index].struct_index, &parser->current);
-        if (member_index < 0) {
+        if (!canonical_member_info(program, &program->locals[local_index],
+                                   &parser->current, &member_offset,
+                                   &member_is_char)) {
             parser_error(parser, "unknown struct member");
             return -1;
         }
 
-        member = &struct_defs[program->locals[local_index].struct_index]
-                      .members[member_index];
-
         memset(&node, 0, sizeof(node));
         node.kind = EXPR_STRUCT_MEMBER;
         node.local_index = local_index;
-        node.member_offset = member->offset;
-        node.byte_access = member->is_char;
+        node.member_offset = member_offset;
+        node.byte_access = member_is_char;
         node.array_local = 1; /* Stage 24 marker: member base is pointer value. */
         parser_advance(parser);
         return expression_add_node(parser, expression, &node);
@@ -1034,8 +1052,8 @@ static int parse_primary(
         parser_peek_token(parser).kind == TOK_DOT) {
         token_t object_name = parser->current;
         int local_index = find_local(program, &object_name);
-        int member_index;
-        const struct_member_t *member;
+        uint32_t member_offset;
+        int member_is_char;
 
         if (local_index < 0 ||
             !program->locals[local_index].is_struct ||
@@ -1052,21 +1070,18 @@ static int parse_primary(
             return -1;
         }
 
-        member_index = find_struct_member(
-            program->locals[local_index].struct_index, &parser->current);
-        if (member_index < 0) {
+        if (!canonical_member_info(program, &program->locals[local_index],
+                                   &parser->current, &member_offset,
+                                   &member_is_char)) {
             parser_error(parser, "unknown struct member");
             return -1;
         }
 
-        member = &struct_defs[program->locals[local_index].struct_index]
-                      .members[member_index];
-
         memset(&node, 0, sizeof(node));
         node.kind = EXPR_STRUCT_MEMBER;
         node.local_index = local_index;
-        node.member_offset = member->offset;
-        node.byte_access = member->is_char;
+        node.member_offset = member_offset;
+        node.byte_access = member_is_char;
         parser_advance(parser);
         return expression_add_node(parser, expression, &node);
     }
@@ -1206,6 +1221,30 @@ static int expression_type_is_pointer(expression_type_t type)
     return type == EXPR_TYPE_INT_PTR || type == EXPR_TYPE_CHAR_PTR;
 }
 
+/*
+ * C-01D: interpret local types through the canonical type graph.
+ * Arrays decay to pointers in value expressions; a struct pointer
+ * remains represented as a word pointer in the current backend.
+ */
+static type_kind local_base_kind(const program_t *program,
+                                 const local_t *local)
+{
+    type_id id = local->canonical_type;
+    type_kind kind = type_kind_of(program->types, id);
+    if (kind == TYPE_POINTER)
+        id = type_referent(program->types, id);
+    else if (kind == TYPE_ARRAY)
+        id = type_element(program->types, id);
+    return type_kind_of(program->types, id);
+}
+
+static int local_is_pointer_or_array(const program_t *program,
+                                     const local_t *local)
+{
+    type_kind kind = type_kind_of(program->types, local->canonical_type);
+    return kind == TYPE_POINTER || kind == TYPE_ARRAY;
+}
+
 static expression_type_t expression_node_type(
     const program_t *program,
     const expression_t *expression,
@@ -1223,7 +1262,8 @@ static expression_type_t expression_node_type(
 
     if (node->kind == EXPR_ADDRESS_OF) {
         const local_t *local = &program->locals[node->local_index];
-        return local->is_char ? EXPR_TYPE_CHAR_PTR : EXPR_TYPE_INT_PTR;
+        return local_base_kind(program, local) == TYPE_CHAR
+            ? EXPR_TYPE_CHAR_PTR : EXPR_TYPE_INT_PTR;
     }
 
     if (node->kind == EXPR_DEREF || node->kind == EXPR_ARRAY_SUBSCRIPT ||
@@ -1234,9 +1274,11 @@ static expression_type_t expression_node_type(
         if (node->operand.kind == OPERAND_LOCAL) {
             const local_t *local =
                 &program->locals[node->operand.value];
-            if (local->is_pointer || local->is_array)
-                return local->is_char ? EXPR_TYPE_CHAR_PTR : EXPR_TYPE_INT_PTR;
-            return local->is_char ? EXPR_TYPE_CHAR : EXPR_TYPE_INT;
+            if (local_is_pointer_or_array(program, local))
+                return local_base_kind(program, local) == TYPE_CHAR
+                    ? EXPR_TYPE_CHAR_PTR : EXPR_TYPE_INT_PTR;
+            return local_base_kind(program, local) == TYPE_CHAR
+                ? EXPR_TYPE_CHAR : EXPR_TYPE_INT;
         }
         return EXPR_TYPE_INT;
     }
@@ -1765,8 +1807,8 @@ static int parse_statement(
         parser_peek_token(parser).kind == TOK_ARROW) {
         token_t pointer_name = parser->current;
         int local_index = find_local(program, &pointer_name);
-        int member_index;
-        const struct_member_t *member;
+        uint32_t member_offset;
+        int member_is_char;
 
         if (local_index < 0 ||
             !program->locals[local_index].is_struct ||
@@ -1786,17 +1828,14 @@ static int parse_statement(
             return 0;
         }
 
-        member_index = find_struct_member(
-            program->locals[local_index].struct_index, &parser->current);
-        if (member_index < 0) {
+        if (!canonical_member_info(program, &program->locals[local_index],
+                                   &parser->current, &member_offset,
+                                   &member_is_char)) {
             parser_error(parser, "unknown struct member");
             return 0;
         }
-
-        member = &struct_defs[program->locals[local_index].struct_index]
-                      .members[member_index];
-        statement.member_offset = member->offset;
-        statement.member_is_char = member->is_char;
+        statement.member_offset = member_offset;
+        statement.member_is_char = member_is_char;
         parser_advance(parser);
 
         if (!parser_expect_kind(parser, TOK_ASSIGN, "'='"))
@@ -1820,8 +1859,8 @@ static int parse_statement(
         parser_peek_token(parser).kind == TOK_DOT) {
         token_t object_name = parser->current;
         int local_index = find_local(program, &object_name);
-        int member_index;
-        const struct_member_t *member;
+        uint32_t member_offset;
+        int member_is_char;
 
         if (local_index < 0 ||
             !program->locals[local_index].is_struct ||
@@ -1840,17 +1879,14 @@ static int parse_statement(
             return 0;
         }
 
-        member_index = find_struct_member(
-            program->locals[local_index].struct_index, &parser->current);
-        if (member_index < 0) {
+        if (!canonical_member_info(program, &program->locals[local_index],
+                                   &parser->current, &member_offset,
+                                   &member_is_char)) {
             parser_error(parser, "unknown struct member");
             return 0;
         }
-
-        member = &struct_defs[program->locals[local_index].struct_index]
-                      .members[member_index];
-        statement.member_offset = member->offset;
-        statement.member_is_char = member->is_char;
+        statement.member_offset = member_offset;
+        statement.member_is_char = member_is_char;
         parser_advance(parser);
 
         if (!parser_expect_kind(parser, TOK_ASSIGN, "'='"))
@@ -2226,29 +2262,13 @@ static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
             return 0;
         }
         {
-            size_t canonical_size = 0, canonical_align = 0;
+            size_t canonical_size = 0;
             if (type_layout(unit->types, tag, &canonical_size,
-                            &canonical_align) != TYPE_OK ||
+                            NULL) != TYPE_OK ||
                 canonical_size > UINT32_MAX) {
                 parser_error(parser, "invalid canonical struct layout");
                 return 0;
             }
-            def->size = (uint32_t)canonical_size;
-            for (j = 0; j < def->member_count; ++j) {
-                size_t canonical_offset = 0, member_size = 0;
-                if (type_member(unit->types, tag, j, NULL, NULL,
-                                &canonical_offset) != TYPE_OK ||
-                    type_layout(unit->types, members[j], &member_size,
-                                NULL) != TYPE_OK ||
-                    canonical_offset > UINT32_MAX ||
-                    member_size > UINT32_MAX) {
-                    parser_error(parser, "invalid canonical struct member layout");
-                    return 0;
-                }
-                def->members[j].offset = (uint32_t)canonical_offset;
-                def->members[j].size = (uint32_t)member_size;
-            }
-            (void)canonical_align;
         }
         unit->legacy_struct_types[struct_def_count] = tag;
     }
@@ -2379,6 +2399,7 @@ static int parse_function(parser_t *parser, translation_unit_t *unit,
 {
     token_t function_name;
     memset(program, 0, sizeof(*program));
+    program->types = unit->types;
     program->first_statement = -1;
 
     if (!validate_canonical_function_signature(parser)) return 0;
