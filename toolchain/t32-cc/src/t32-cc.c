@@ -2115,8 +2115,6 @@ static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
 {
     struct_def_t *def;
     token_t name;
-    uint32_t offset = 0;
-
     if (!parser_expect_word(parser, "struct"))
         return 0;
     if (parser->current.kind != TOK_IDENTIFIER) {
@@ -2190,11 +2188,7 @@ static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
         }
 
         member->is_char = is_char;
-        member->size = is_char ? 1u : 4u;
-        if (!is_char)
-            offset = (offset + 3u) & ~3u;
-        member->offset = offset;
-        offset += member->size;
+        /* Canonical type layout assigns member sizes and offsets below. */
 
         def->member_count++;
         parser_advance(parser);
@@ -2211,7 +2205,6 @@ static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
     if (!parser_expect_kind(parser, TOK_SEMICOLON, "';'"))
         return 0;
 
-    def->size = (offset + 3u) & ~3u;
     {
         type_id tag = type_tag(unit->types, TYPE_STRUCT, def->name);
         const char *names[MAX_STRUCT_MEMBERS];
@@ -2236,18 +2229,24 @@ static int parse_struct_definition(parser_t *parser, translation_unit_t *unit)
             size_t canonical_size = 0, canonical_align = 0;
             if (type_layout(unit->types, tag, &canonical_size,
                             &canonical_align) != TYPE_OK ||
-                canonical_size != def->size) {
-                parser_error(parser, "struct layout differs from canonical ABI");
+                canonical_size > UINT32_MAX) {
+                parser_error(parser, "invalid canonical struct layout");
                 return 0;
             }
+            def->size = (uint32_t)canonical_size;
             for (j = 0; j < def->member_count; ++j) {
-                size_t canonical_offset = 0;
+                size_t canonical_offset = 0, member_size = 0;
                 if (type_member(unit->types, tag, j, NULL, NULL,
                                 &canonical_offset) != TYPE_OK ||
-                    canonical_offset != def->members[j].offset) {
-                    parser_error(parser, "struct member offset differs from canonical ABI");
+                    type_layout(unit->types, members[j], &member_size,
+                                NULL) != TYPE_OK ||
+                    canonical_offset > UINT32_MAX ||
+                    member_size > UINT32_MAX) {
+                    parser_error(parser, "invalid canonical struct member layout");
                     return 0;
                 }
+                def->members[j].offset = (uint32_t)canonical_offset;
+                def->members[j].size = (uint32_t)member_size;
             }
             (void)canonical_align;
         }
@@ -2524,12 +2523,10 @@ static int parse_function(parser_t *parser, translation_unit_t *unit,
             local->is_struct = declared_struct;
             local->struct_index = struct_index;
             local->offset = program->frame_bytes;
-            local->storage_size = declared_struct
-                ? struct_defs[struct_index].size : 4u;
+            local->storage_size = 0; /* computed from canonical type */
         }
         if (parser->current.kind == TOK_STAR) {
             local->is_pointer = 1;
-            local->storage_size = 4u;
             parser_advance(parser);
         }
         if (parser->current.kind != TOK_IDENTIFIER) {
@@ -2547,7 +2544,6 @@ static int parse_function(parser_t *parser, translation_unit_t *unit,
         }
         parser_advance(parser);
         if (parser->current.kind == TOK_LBRACKET) {
-            uint32_t bytes;
             if (local->is_struct && !local->is_pointer) { parser_error(parser, "Stage 24 arrays of structs are not yet supported"); return 0; }
             if (local->is_pointer) { parser_error(parser, "Stage 24 does not support arrays of pointers"); return 0; }
             parser_advance(parser);
@@ -2557,8 +2553,6 @@ static int parse_function(parser_t *parser, translation_unit_t *unit,
             }
             local->is_array = 1;
             local->array_length = parser->current.integer_value;
-            bytes = local->array_length * (local->is_char ? 1u : 4u);
-            local->storage_size = (bytes + 3u) & ~3u;
             parser_advance(parser);
             if (!parser_expect_kind(parser, TOK_RBRACKET, "']'")) return 0;
         }
