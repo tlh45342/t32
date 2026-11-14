@@ -6,7 +6,7 @@
 #   macOS:   $HOME/.local/bin
 
 PROJECT   := t32-cc
-VERSION   ?= 0.26.0
+VERSION   := 0.26.3
 SRC_DIR   := src
 BUILD_DIR := build
 TEST_DIR  := tests
@@ -43,23 +43,35 @@ LDLIBS   ?=
 
 TARGET := $(PROJECT)$(EXEEXT)
 SOURCE := $(SRC_DIR)/t32-cc.c
-OBJECT := $(BUILD_DIR)/t32-cc.o
+OBJECT := $(BUILD_DIR)/t32-cc.o $(BUILD_DIR)/preprocess.o
 
 all: $(TARGET)
 
 $(TARGET): $(OBJECT)
 	$(CC) $(LDFLAGS) $(OBJECT) $(LDLIBS) -o $@
 
-$(OBJECT): $(SOURCE)
+$(BUILD_DIR)/t32-cc.o: $(SOURCE) $(SRC_DIR)/preprocess.h
 	@$(call MKDIR_P,$(BUILD_DIR))
 	$(CC) $(CPPFLAGS) $(CFLAGS) \
 		-DT32CC_VERSION=\"$(VERSION)\" \
 		-c $< -o $@
 
+$(BUILD_DIR)/preprocess.o: $(SRC_DIR)/preprocess.c $(SRC_DIR)/preprocess.h
+	@$(call MKDIR_P,$(BUILD_DIR))
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 test: $(TARGET)
 	$(PYTHON) $(TEST_DIR)/run_tests.py ./$(TARGET)
+	$(PYTHON) $(TEST_DIR)/test_preprocess.py ./$(TARGET)
 
-install: $(TARGET)
+test-preprocess: $(TARGET)
+	$(PYTHON) $(TEST_DIR)/test_preprocess.py ./$(TARGET)
+
+# C-01 characterization; expected failures are documented, not successes.
+test-c01: $(TARGET)
+	$(PYTHON) $(TEST_DIR)/test_c01_baseline.py ./$(TARGET)
+
+install:
 	@$(call MKDIR_P,$(BINDIR))
 	@$(call COPY_FILE,$(TARGET),$(BINDIR)/$(TARGET))
 	@echo Installed $(TARGET) to $(BINDIR)
@@ -86,4 +98,4 @@ show-config:
 	@echo Binary dir:  $(BINDIR)
 	@echo Python:      $(PYTHON)
 
-.PHONY: all test install uninstall clean rebuild show-config
+.PHONY: all test test-preprocess test-c01 install uninstall clean rebuild show-config

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "preprocess.h"
 
 #ifndef T32CC_VERSION
 #define T32CC_VERSION "0.9.0"
@@ -72,9 +73,11 @@ typedef struct {
     token_t current;
     int failed;
     int loop_depth;
+    const t32_pp_location_t *locations;
+    size_t location_count;
 } parser_t;
 
-typedef enum { MODE_LINK = 0, MODE_ASSEMBLY, MODE_OBJECT } output_mode_t;
+typedef enum { MODE_LINK = 0, MODE_ASSEMBLY, MODE_OBJECT, MODE_PREPROCESS } output_mode_t;
 
 typedef struct {
     const char *input_path;
@@ -83,6 +86,8 @@ typedef struct {
     int verbose;
     int no_startfiles;
     int no_defaultlibs;
+    int blackjack;
+    t32_pp_options_t preprocessor;
 } options_t;
 
 static void print_usage(FILE *stream, const char *program_name)
@@ -98,10 +103,15 @@ static void print_usage(FILE *stream, const char *program_name)
         "Comparison operators are ==, !=, <, <=, >, and >= and produce integer 0 or 1.\n"
         "Stage 24 adds named structs, local struct objects, and member access.\n\n"
         "Options:\n"
+        "  -E                 Preprocess source and stop (writes .i by default)\n"
+        "  -I DIR             Add header search directory\n"
+        "  -D NAME[=VALUE]    Define an object macro (default value 1)\n"
+        "  -U NAME            Undefine a command-line macro\n"
         "  -S                 Compile to assembly and stop\n"
         "  -c                 Compile to relocatable object and stop\n"
         "  -o FILE            Write output to FILE\n"
         "  -v, --verbose      Show compiler phases and invoked tools\n"
+        "  --blackjack        Link a BLACKJACK process at 0x00068000\n"
         "  -nostartfiles      Do not link the default crt0.o startup object\n"
         "  -nodefaultlibs     Do not link the default libt32.a runtime library\n"
         "  -nostdlib          Do not link crt0.o or libt32.a\n"
@@ -138,6 +148,7 @@ static int parse_options(int argc, char **argv, options_t *options,
     int index;
     int saw_S = 0;
     int saw_c = 0;
+    int saw_E = 0;
     const char *suffix;
 
     memset(options, 0, sizeof(*options));
@@ -151,10 +162,30 @@ static int parse_options(int argc, char **argv, options_t *options,
             printf("t32-cc %s\n", T32CC_VERSION); exit(EXIT_SUCCESS);
         } else if (strcmp(argument, "-v") == 0 || strcmp(argument, "--verbose") == 0) {
             options->verbose = 1;
+        } else if (strcmp(argument, "-E") == 0) {
+            saw_E = 1; options->mode = MODE_PREPROCESS;
         } else if (strcmp(argument, "-S") == 0) {
             saw_S = 1; options->mode = MODE_ASSEMBLY;
         } else if (strcmp(argument, "-c") == 0) {
             saw_c = 1; options->mode = MODE_OBJECT;
+        } else if (strcmp(argument, "-I") == 0 || strcmp(argument, "-D") == 0 || strcmp(argument, "-U") == 0 ||
+                   (argument[0] == '-' && (argument[1] == 'I' || argument[1] == 'D' || argument[1] == 'U') && argument[2])) {
+            char kind = argument[1];
+            const char *value = argument[2] ? argument + 2 : NULL;
+            if (!value && ++index < argc) value = argv[index];
+            if (!value || !*value) { fprintf(stderr, "t32-cc: missing argument for -%c\n", kind); return 0; }
+            if (kind == 'I') {
+                if (options->preprocessor.include_count == T32_PP_MAX_OPTIONS) return 0;
+                options->preprocessor.include_dirs[options->preprocessor.include_count++] = value;
+            } else if (kind == 'D') {
+                if (options->preprocessor.define_count == T32_PP_MAX_OPTIONS) return 0;
+                options->preprocessor.defines[options->preprocessor.define_count++] = value;
+            } else {
+                if (options->preprocessor.undefine_count == T32_PP_MAX_OPTIONS) return 0;
+                options->preprocessor.undefines[options->preprocessor.undefine_count++] = value;
+            }
+        } else if (strcmp(argument, "--blackjack") == 0) {
+            options->blackjack = 1;
         } else if (strcmp(argument, "-nostartfiles") == 0) {
             options->no_startfiles = 1;
         } else if (strcmp(argument, "-nodefaultlibs") == 0) {
@@ -172,10 +203,12 @@ static int parse_options(int argc, char **argv, options_t *options,
         } else options->input_path = argument;
     }
 
+    if ((saw_E && (saw_S || saw_c))) { fprintf(stderr, "t32-cc: -E cannot be combined with -S or -c\n"); return 0; }
     if (saw_S && saw_c) { fprintf(stderr, "t32-cc: -S and -c cannot be used together\n"); return 0; }
     if (!options->input_path) { fprintf(stderr, "t32-cc: an input C file is required\n"); return 0; }
 
-    suffix = options->mode == MODE_ASSEMBLY ? ".s" :
+    suffix = options->mode == MODE_PREPROCESS ? ".i" :
+             options->mode == MODE_ASSEMBLY ? ".s" :
              options->mode == MODE_OBJECT ? ".o" : ".bin";
     if (!options->output_path) {
         if (!make_default_output_path(options->input_path, suffix, default_output, default_output_size)) {
@@ -184,60 +217,6 @@ static int parse_options(int argc, char **argv, options_t *options,
         options->output_path = default_output;
     }
     return 1;
-}
-
-static char *read_entire_file(const char *path, size_t *length_out)
-{
-    FILE *input;
-    long file_size;
-    size_t bytes_read;
-    char *buffer;
-
-    input = fopen(path, "rb");
-    if (!input) {
-        fprintf(stderr, "t32-cc: cannot open %s: %s\n", path, strerror(errno));
-        return NULL;
-    }
-
-    if (fseek(input, 0, SEEK_END) != 0) {
-        fprintf(stderr, "t32-cc: cannot seek %s\n", path);
-        fclose(input);
-        return NULL;
-    }
-
-    file_size = ftell(input);
-    if (file_size < 0) {
-        fprintf(stderr, "t32-cc: cannot determine size of %s\n", path);
-        fclose(input);
-        return NULL;
-    }
-
-    if (fseek(input, 0, SEEK_SET) != 0) {
-        fprintf(stderr, "t32-cc: cannot rewind %s\n", path);
-        fclose(input);
-        return NULL;
-    }
-
-    buffer = malloc((size_t)file_size + 1);
-    if (!buffer) {
-        fprintf(stderr, "t32-cc: out of memory reading %s\n", path);
-        fclose(input);
-        return NULL;
-    }
-
-    bytes_read = fread(buffer, 1, (size_t)file_size, input);
-    if (bytes_read != (size_t)file_size) {
-        fprintf(stderr, "t32-cc: error reading %s\n", path);
-        free(buffer);
-        fclose(input);
-        return NULL;
-    }
-
-    buffer[bytes_read] = '\0';
-    fclose(input);
-
-    *length_out = bytes_read;
-    return buffer;
 }
 
 static int lexer_at_end(const lexer_t *lexer)
@@ -553,12 +532,19 @@ static void parser_error(parser_t *parser, const char *message)
     if (parser->failed)
         return;
 
-    fprintf(stderr,
-        "%s:%d:%d: error: %s",
-        parser->lexer.path,
-        token->line,
-        token->column,
-        message);
+    {
+        const char *path = parser->lexer.path;
+        size_t line = (size_t)token->line;
+        if (token->line > 0 &&
+            (size_t)token->line <= parser->location_count) {
+            const t32_pp_location_t *loc =
+                &parser->locations[token->line - 1];
+            path = loc->path;
+            line = loc->line;
+        }
+        fprintf(stderr, "%s:%lu:%d: error: %s",
+                path, (unsigned long)line, token->column, message);
+    }
 
     if (token->kind == TOK_EOF) {
         fprintf(stderr, " at end of file\n");
@@ -663,8 +649,6 @@ typedef struct {
     int root;
 } expression_t;
 
-#define MAX_STATEMENTS 64
-
 typedef enum {
     STMT_ASSIGN = 0,
     STMT_IF,
@@ -698,8 +682,6 @@ typedef struct {
     int else_first;            /* STMT_IF: first statement in false arm, or -1 */
     int next;                  /* next statement in the same sequence, or -1 */
 } statement_t;
-
-#define MAX_LOCALS 16
 
 typedef struct {
     char name[64];
@@ -766,18 +748,17 @@ typedef struct {
     char function_name[64];
     int is_main;
     size_t parameter_count;
-    local_t locals[MAX_LOCALS];
+    local_t *locals;
     size_t local_count;
-    statement_t statements[MAX_STATEMENTS];
+    size_t local_capacity;
+    statement_t *statements;
     size_t statement_count;
+    size_t statement_capacity;
     int first_statement;
     int has_explicit_return;
     expression_t return_expression;
     uint32_t frame_bytes;
 } program_t;
-
-#define MAX_FUNCTIONS 16
-#define MAX_EXTERNALS 16
 
 typedef struct {
     char name[64];
@@ -785,12 +766,47 @@ typedef struct {
 } external_t;
 
 typedef struct {
-    program_t functions[MAX_FUNCTIONS];
+    program_t *functions;
     size_t function_count;
-    external_t externals[MAX_EXTERNALS];
+    size_t function_capacity;
+    external_t *externals;
     size_t external_count;
+    size_t external_capacity;
     int main_index;
 } translation_unit_t;
+
+static int grow_array(void **items, size_t *capacity, size_t count, size_t item_size)
+{
+    size_t new_capacity;
+    void *new_items;
+
+    if (count < *capacity)
+        return 1;
+    new_capacity = *capacity ? *capacity * 2u : 16u;
+    if (new_capacity <= count)
+        new_capacity = count + 1u;
+    if (item_size != 0 && new_capacity > SIZE_MAX / item_size)
+        return 0;
+    new_items = realloc(*items, new_capacity * item_size);
+    if (!new_items)
+        return 0;
+    *items = new_items;
+    *capacity = new_capacity;
+    return 1;
+}
+
+static void free_translation_unit(translation_unit_t *unit)
+{
+    size_t i;
+    for (i = 0; i < unit->function_count; ++i) {
+        free(unit->functions[i].locals);
+        free(unit->functions[i].statements);
+    }
+    free(unit->functions);
+    free(unit->externals);
+    memset(unit, 0, sizeof(*unit));
+    unit->main_index = -1;
+}
 
 static int copy_identifier(const token_t *token, char *buffer, size_t size)
 {
@@ -1395,7 +1411,8 @@ static int parse_expression(
 
 static int statement_add(program_t *program, const statement_t *statement)
 {
-    if (program->statement_count >= MAX_STATEMENTS)
+    if (!grow_array((void **)&program->statements, &program->statement_capacity,
+                    program->statement_count, sizeof(*program->statements)))
         return -1;
 
     program->statements[program->statement_count] = *statement;
@@ -1582,13 +1599,16 @@ static int parse_statement(
             return 0;
         }
 
-        parser->loop_depth++;
-        if (!parse_statement_or_block(
-                parser, program, &program->statements[index].then_first)) {
+        {
+            int then_first;
+            parser->loop_depth++;
+            if (!parse_statement_or_block(parser, program, &then_first)) {
+                parser->loop_depth--;
+                return 0;
+            }
             parser->loop_depth--;
-            return 0;
+            program->statements[index].then_first = then_first;
         }
-        parser->loop_depth--;
 
         *statement_index_out = index;
         return 1;
@@ -1611,13 +1631,16 @@ static int parse_statement(
             return 0;
         }
 
-        parser->loop_depth++;
-        if (!parse_statement_or_block(
-                parser, program, &program->statements[index].then_first)) {
+        {
+            int then_first;
+            parser->loop_depth++;
+            if (!parse_statement_or_block(parser, program, &then_first)) {
+                parser->loop_depth--;
+                return 0;
+            }
             parser->loop_depth--;
-            return 0;
+            program->statements[index].then_first = then_first;
         }
-        parser->loop_depth--;
 
         *statement_index_out = index;
         return 1;
@@ -1640,15 +1663,19 @@ static int parse_statement(
             return 0;
         }
 
-        if (!parse_statement_or_block(
-                parser, program, &program->statements[index].then_first))
-            return 0;
+        {
+            int then_first;
+            if (!parse_statement_or_block(parser, program, &then_first))
+                return 0;
+            program->statements[index].then_first = then_first;
+        }
 
         if (token_is_identifier(&parser->current, "else")) {
+            int else_first;
             parser_advance(parser);
-            if (!parse_statement_or_block(
-                    parser, program, &program->statements[index].else_first))
+            if (!parse_statement_or_block(parser, program, &else_first))
                 return 0;
+            program->statements[index].else_first = else_first;
         }
 
         *statement_index_out = index;
@@ -2067,8 +2094,9 @@ static int parse_external_declaration(
         parser_error(parser, "duplicate external declaration");
         return 0;
     }
-    if (unit->external_count >= MAX_EXTERNALS) {
-        parser_error(parser, "too many external declarations");
+    if (!grow_array((void **)&unit->externals, &unit->external_capacity,
+                    unit->external_count, sizeof(*unit->externals))) {
+        parser_error(parser, "out of memory while adding external declaration");
         return 0;
     }
 
@@ -2249,6 +2277,11 @@ static int parse_function(parser_t *parser, program_t *program)
                     parser_error(parser, "duplicate parameter name");
                     return 0;
                 }
+                if (!grow_array((void **)&program->locals, &program->local_capacity,
+                                program->local_count, sizeof(*program->locals))) {
+                    parser_error(parser, "out of memory while adding parameter");
+                    return 0;
+                }
                 parameter = &program->locals[program->local_count];
                 if (!copy_identifier(&name, parameter->name, sizeof(parameter->name))) {
                     parser_error(parser, "parameter name is too long");
@@ -2286,8 +2319,9 @@ static int parse_function(parser_t *parser, program_t *program)
            token_is_identifier(&parser->current, "struct")) {
         token_t name_token;
         local_t *local;
-        if (program->local_count >= MAX_LOCALS) {
-            parser_error(parser, "too many local variables");
+        if (!grow_array((void **)&program->locals, &program->local_capacity,
+                        program->local_count, sizeof(*program->locals))) {
+            parser_error(parser, "out of memory while adding local variable");
             return 0;
         }
         {
@@ -2412,8 +2446,9 @@ static int parse_translation_unit(parser_t *parser, translation_unit_t *unit)
             continue;
         }
 
-        if (unit->function_count >= MAX_FUNCTIONS) {
-            parser_error(parser, "too many functions");
+        if (!grow_array((void **)&unit->functions, &unit->function_capacity,
+                        unit->function_count, sizeof(*unit->functions))) {
+            parser_error(parser, "out of memory while adding function");
             return 0;
         }
         function = &unit->functions[unit->function_count];
@@ -2433,10 +2468,8 @@ static int parse_translation_unit(parser_t *parser, translation_unit_t *unit)
         }
         unit->function_count++;
     }
-    if (unit->main_index < 0) {
-        parser_error(parser, "translation unit requires main");
-        return 0;
-    }
+    /* Library translation units do not require a main function.
+     * The final executable's entry point is selected by the linker. */
     for (i = 0; i < unit->function_count; ++i) {
         if (!validate_program_calls(parser, unit, &unit->functions[i]))
             return 0;
@@ -2471,8 +2504,12 @@ static void emit_local_address_to(
         return;
     }
 
-    fprintf(output, "    movi r10, 0x%08X\n", offset);
-    fprintf(output, "    add  r%u, r15, r10\n", reg);
+    if (offset <= 2047u)
+        fprintf(output, "    adds r%u, r15, %u\n", reg, offset);
+    else {
+        fprintf(output, "    movi r10, 0x%08X\n", offset);
+        fprintf(output, "    add  r%u, r15, r10\n", reg);
+    }
 }
 
 static void emit_load_local(
@@ -2480,6 +2517,12 @@ static void emit_load_local(
     uint32_t local_index,
     unsigned reg)
 {
+    uint32_t off = current_program && local_index < current_program->local_count
+        ? current_program->locals[local_index].offset : local_index * 4u;
+    if (off <= 2047u) {
+        fprintf(output, "    ldwo r%u, r15, %u\n", reg, off);
+        return;
+    }
     if (local_index == 0u) {
         fprintf(output, "    ldw  r%u, [r15]\n", reg);
         return;
@@ -2494,6 +2537,12 @@ static void emit_store_local(
     uint32_t local_index,
     unsigned reg)
 {
+    uint32_t off = current_program && local_index < current_program->local_count
+        ? current_program->locals[local_index].offset : local_index * 4u;
+    if (off <= 2047u) {
+        fprintf(output, "    stwo r%u, r15, %u\n", reg, off);
+        return;
+    }
     if (local_index == 0u) {
         fprintf(output, "    stw  r%u, [r15]\n", reg);
         return;
@@ -2570,45 +2619,6 @@ static void emit_operand(FILE *output, const operand_t *operand, unsigned reg)
         fprintf(output, "    movi r%u, 0x%08X\n", reg, operand->value);
 }
 
-static void emit_bool_nonzero(FILE *output, unsigned reg)
-{
-    /* Normalize any 32-bit value to 0 or 1 without consuming condition flags. */
-    fprintf(output, "    movi r10, 0x00000000\n");
-    fprintf(output, "    sub  r10, r10, r%u\n", reg);
-    fprintf(output, "    or   r%u, r%u, r10\n", reg, reg);
-    fprintf(output, "    movi r10, 0x0000001F\n");
-    fprintf(output, "    shr  r%u, r%u, r10\n", reg, reg);
-}
-
-static void emit_bool_invert(FILE *output, unsigned reg)
-{
-    /* Input is already normalized to 0/1. */
-    fprintf(output, "    movi r10, 0x00000001\n");
-    fprintf(output, "    xor  r%u, r%u, r10\n", reg, reg);
-}
-
-static void emit_signed_less_than(
-    FILE *output,
-    unsigned destination,
-    unsigned left_reg,
-    unsigned right_reg)
-{
-    /*
-     * Signed x < y without relying on hidden condition flags.
-     * If signs differ, x's sign decides. If signs match, the sign of x-y
-     * decides. The bitwise selection below also handles subtraction overflow.
-     */
-    fprintf(output, "    sub  r10, r%u, r%u\n", left_reg, right_reg);
-    fprintf(output, "    xor  r11, r%u, r%u\n", left_reg, right_reg);
-    fprintf(output, "    and  r12, r11, r%u\n", left_reg);
-    fprintf(output, "    not  r11, r11\n");
-    fprintf(output, "    and  r11, r11, r10\n");
-    fprintf(output, "    or   r10, r12, r11\n");
-    fprintf(output, "    movi r11, 0x0000001F\n");
-    fprintf(output, "    shr  r%u, r10, r11\n", destination);
-}
-
-
 #define MAX_CALL_SCRATCH_SLOTS 16
 
 static uint32_t expression_scratch_base = 0;
@@ -2658,7 +2668,7 @@ static int scratch_store(FILE *output, unsigned reg, unsigned *slot_out)
     slot = expression_scratch_depth++;
     {
         uint32_t offset = expression_scratch_base + slot * 4u;
-        if (offset == 0u) fprintf(output, "    stw  r%u, [r15]\n", reg);
+        if (offset <= 2047u) fprintf(output, "    stwo r%u, r15, %u\n", reg, offset);
         else { fprintf(output, "    movi r10, 0x%08X\n", offset); fprintf(output, "    add  r10, r15, r10\n"); fprintf(output, "    stw  r%u, [r10]\n", reg); }
     }
     if (slot_out)
@@ -2670,7 +2680,7 @@ static void scratch_load_slot(FILE *output, unsigned slot, unsigned reg)
 {
     {
         uint32_t offset = expression_scratch_base + slot * 4u;
-        if (offset == 0u) fprintf(output, "    ldw  r%u, [r15]\n", reg);
+        if (offset <= 2047u) fprintf(output, "    ldwo r%u, r15, %u\n", reg, offset);
         else { fprintf(output, "    movi r10, 0x%08X\n", offset); fprintf(output, "    add  r10, r15, r10\n"); fprintf(output, "    ldw  r%u, [r10]\n", reg); }
     }
 }
@@ -2888,27 +2898,18 @@ static int emit_expression_node(
         fprintf(output, "    mul  r13, r13, r%u\n", next_register);
         fprintf(output, "    sub  r%u, r%u, r13\n",
             destination, destination);
-    } else if (node->operator_kind == TOK_EQ ||
-               node->operator_kind == TOK_NE) {
-        fprintf(output, "    xor  r%u, r%u, r%u\n",
-            destination, destination, next_register);
-        emit_bool_nonzero(output, destination);
-        if (node->operator_kind == TOK_EQ)
-            emit_bool_invert(output, destination);
+    } else if (node->operator_kind == TOK_EQ) {
+        fprintf(output, "    seq  r%u, r%u, r%u\n", destination, destination, next_register);
+    } else if (node->operator_kind == TOK_NE) {
+        fprintf(output, "    sne  r%u, r%u, r%u\n", destination, destination, next_register);
     } else if (node->operator_kind == TOK_LT) {
-        emit_signed_less_than(
-            output, destination, destination, next_register);
+        fprintf(output, "    slt  r%u, r%u, r%u\n", destination, destination, next_register);
     } else if (node->operator_kind == TOK_GT) {
-        emit_signed_less_than(
-            output, destination, next_register, destination);
+        fprintf(output, "    slt  r%u, r%u, r%u\n", destination, next_register, destination);
     } else if (node->operator_kind == TOK_LE) {
-        emit_signed_less_than(
-            output, destination, next_register, destination);
-        emit_bool_invert(output, destination);
+        fprintf(output, "    sle  r%u, r%u, r%u\n", destination, destination, next_register);
     } else if (node->operator_kind == TOK_GE) {
-        emit_signed_less_than(
-            output, destination, destination, next_register);
-        emit_bool_invert(output, destination);
+        fprintf(output, "    sle  r%u, r%u, r%u\n", destination, next_register, destination);
     } else {
         return 0;
     }
@@ -3211,13 +3212,15 @@ static int emit_function(
         if (program->is_main && program->parameter_count == 0) {
             fprintf(output,
                 "    ; %zu local int(s), %u-byte stack frame\n"
-                "    subi r15, r15, %u\n",
-                program->local_count, frame_size, frame_size);
+                "    %s r15, r15, %u\n",
+                program->local_count, frame_size,
+                frame_size <= 2047u ? "subs" : "subi", frame_size);
         } else {
             fprintf(output,
                 "    ; %zu parameter/local slot(s), %u-byte stack frame\n"
-                "    subi r15, r15, %u\n",
-                program->local_count, frame_size, frame_size);
+                "    %s r15, r15, %u\n",
+                program->local_count, frame_size,
+                frame_size <= 2047u ? "subs" : "subi", frame_size);
         }
 
         for (local_index = 0; local_index < program->parameter_count; ++local_index) {
@@ -3265,7 +3268,8 @@ static int emit_function(
 
     fprintf(output, "%s:\n", epilogue_label);
     if (frame_size > 0)
-        fprintf(output, "    addi r15, r15, %u\n", frame_size);
+        fprintf(output, "    %s r15, r15, %u\n",
+                frame_size <= 2047u ? "adds" : "addi", frame_size);
     fprintf(output, "    ret\n");
     current_function_epilogue = NULL;
     current_program = NULL;
@@ -3386,9 +3390,12 @@ static int emit_assembly(const char *path, const translation_unit_t *unit)
     fprintf(output,
         "; generated by t32-cc %s\n"
         "; Stage 24 ABI 0.1 translation unit\n\n"
-        ".section .text\n"
-        ".global main\n",
+        ".section .text\n",
         T32CC_VERSION);
+
+    /* Export definitions from this TU for independent-object linking. */
+    for (i = 0; i < unit->function_count; ++i)
+        fprintf(output, ".global %s\n", unit->functions[i].function_name);
 
     for (i = 0; i < unit->external_count; ++i) {
         if (find_function(unit, unit->externals[i].name) < 0 &&
@@ -3489,8 +3496,9 @@ static int link_program(const char *object, const char *output,
     }
 
     if (!options->no_startfiles) {
-        snprintf(crt0, sizeof(crt0), "%s%clib%ct32%ccrt0.o",
-                 prefix, PATH_SEP, PATH_SEP, PATH_SEP);
+        snprintf(crt0, sizeof(crt0), "%s%clib%ct32%c%s",
+                 prefix, PATH_SEP, PATH_SEP, PATH_SEP,
+                 options->blackjack ? "crt0-blackjack.o" : "crt0.o");
         if (!file_exists(crt0)) {
             fprintf(stderr, "t32-cc: missing startup object: %s\n", crt0);
             return 0;
@@ -3507,7 +3515,7 @@ static int link_program(const char *object, const char *output,
     }
 
     used = (size_t)snprintf(command, sizeof(command),
-                            "t32-ld -Ttext %s", T32_DEFAULT_APP_ORIGIN);
+                            "t32-ld -Ttext %s", options->blackjack ? "0x00068000" : T32_DEFAULT_APP_ORIGIN);
     if (used >= sizeof(command)) return 0;
 
     if (!options->no_startfiles)
@@ -3547,23 +3555,51 @@ int main(int argc, char **argv)
     const char *object_path = NULL;
     char *source;
     size_t source_length;
+    t32_pp_location_t *locations = NULL;
+    size_t location_count = 0;
     parser_t parser;
-    static translation_unit_t unit;
+    translation_unit_t unit;
     int success = 0;
 
     if (argc == 1) { print_usage(stderr, argv[0]); return EXIT_FAILURE; }
     if (!parse_options(argc, argv, &options, default_output, sizeof(default_output))) return EXIT_FAILURE;
 
-    source = read_entire_file(options.input_path, &source_length);
-    if (!source) return EXIT_FAILURE;
+    if (!t32_preprocess_mapped(options.input_path, &options.preprocessor,
+                               &source, &source_length,
+                               &locations, &location_count))
+        return EXIT_FAILURE;
+    if (options.mode == MODE_PREPROCESS) {
+        FILE *out = fopen(options.output_path, "wb");
+        if (!out) {
+            fprintf(stderr, "t32-cc: cannot write %s\n", options.output_path);
+            free(source);
+            t32_preprocess_free_locations(locations, location_count);
+            return EXIT_FAILURE;
+        }
+        success = fwrite(source, 1, source_length, out) == source_length;
+        if (fclose(out) != 0) success = 0;
+        if (!success) remove(options.output_path);
+        free(source);
+        t32_preprocess_free_locations(locations, location_count);
+        return success ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
     memset(&parser, 0, sizeof(parser));
+    memset(&unit, 0, sizeof(unit));
+    unit.main_index = -1;
     next_string_id = 0;
     parser.lexer.path = options.input_path;
     parser.lexer.source = source;
     parser.lexer.length = source_length;
     parser.lexer.line = 1;
     parser.lexer.column = 1;
-    if (!parse_translation_unit(&parser, &unit)) { free(source); return EXIT_FAILURE; }
+    parser.locations = locations;
+    parser.location_count = location_count;
+    if (!parse_translation_unit(&parser, &unit)) {
+        free_translation_unit(&unit);
+        free(source);
+        t32_preprocess_free_locations(locations, location_count);
+        return EXIT_FAILURE;
+    }
 
     if (options.mode == MODE_ASSEMBLY) assembly_path = options.output_path;
     else { make_temp_path(options.output_path, ".t32cc.s", temp_assembly, sizeof(temp_assembly)); assembly_path = temp_assembly; }
@@ -3585,6 +3621,8 @@ done:
     if (options.mode != MODE_ASSEMBLY) remove_file_quietly(assembly_path);
     if (options.mode == MODE_LINK) remove_file_quietly(object_path);
     if (!success) remove_file_quietly(options.output_path);
+    free_translation_unit(&unit);
     free(source);
+    t32_preprocess_free_locations(locations, location_count);
     return success ? EXIT_SUCCESS : EXIT_FAILURE;
 }

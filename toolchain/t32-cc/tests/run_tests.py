@@ -115,11 +115,21 @@ def main():
     shutil.rmtree(BUILD, ignore_errors=True)
     BUILD.mkdir(parents=True)
 
-    print("Running t32-cc 0.26.0 compiler-driver and regression tests...")
+    print("Running t32-cc 0.26.3 compiler-driver and regression tests...")
 
     version = run([str(cc), "--version"])
     req(version.returncode == 0, "--version exits successfully", version.stderr)
-    req("t32-cc 0.26.0" in version.stdout, "--version reports 0.26.0", version.stdout)
+    req("t32-cc 0.26.3" in version.stdout, "--version reports 0.26.3", version.stdout)
+
+    many_functions = BUILD / "many_functions.c"
+    many_functions_s = BUILD / "many_functions.s"
+    many_functions.write_text(
+        "".join(f"int f{i}(void) {{ return {i}; }}\n" for i in range(500)) +
+        "int main(void) { return f499(); }\n",
+        encoding="utf-8")
+    many = run([str(cc), "-S", str(many_functions), "-o", str(many_functions_s)])
+    req(many.returncode == 0 and many_functions_s.exists(),
+        "translation unit supports more than 64 functions", many.stderr)
 
     stub = run(["t32-as", "-f", "bin", str(DRIVER_STUB_SOURCE), "-o", str(DRIVER_STUB)])
     req(stub.returncode == 0 and DRIVER_STUB.exists(), "application caller trampoline assembles", stub.stderr)
@@ -147,13 +157,13 @@ def main():
     # Preserve earlier compiler milestones exactly.
     compare_assembly(cc, "return_42", "constant return")
     local_text = compare_assembly(cc, "local_x", "local variable")
-    req("subi r15, r15, 4" in local_text, "local allocates four-byte stack slot")
-    req("stw  r1, [r15]" in local_text, "initializer stored to local slot")
-    req("ldw  r0, [r15]" in local_text, "local loaded into return register")
-    req("addi r15, r15, 4" in local_text, "local stack slot released")
+    req("subs r15, r15, 4" in local_text, "local allocates four-byte stack slot")
+    req("stwo r1, r15, 0" in local_text, "initializer stored to local slot")
+    req("ldwo r0, r15, 0" in local_text, "local loaded into return register")
+    req("adds r15, r15, 4" in local_text, "local stack slot released")
 
     assignment_text = compare_assembly(cc, "assignment", "literal assignment")
-    req(assignment_text.count("stw  r1, [r15]") == 2, "literal assignment emits second store")
+    req(assignment_text.count("stwo r1, r15, 0") == 2, "literal assignment emits second store")
 
     compile_and_execute(cc, "local_x", 5, "local")
     compile_and_execute(cc, "local_negative", 0xFFFFFFF9, "negative local")
@@ -168,21 +178,21 @@ def main():
     req("add  r0, r0, r1" in constant_add, "constant addition emits ADD")
 
     local_add = compare_assembly(cc, "local_add_constant", "local plus constant")
-    req("ldw  r0, [r15]" in local_add, "local addition loads local operand")
+    req("ldwo r0, r15, 0" in local_add, "local addition loads local operand")
     req("add  r0, r0, r1" in local_add, "local addition emits ADD")
 
     constant_local = compare_assembly(cc, "constant_add_local", "constant plus local")
     req("movi r0, 0x00000003" in constant_local, "constant-left addition loads literal")
-    req("ldw  r1, [r15]" in constant_local, "constant-left addition loads local")
+    req("ldwo r1, r15, 0" in constant_local, "constant-left addition loads local")
 
     local_local = compare_assembly(cc, "local_add_local", "local plus local")
-    req(local_local.count("ldw  r") == 2, "local plus local loads both operands")
+    req(local_local.count("ldwo r") == 2, "local plus local loads both operands")
 
     assignment_add = compare_assembly(cc, "assignment_add", "addition assignment")
-    req("ldw  r1, [r15]" in assignment_add, "addition assignment loads current value")
+    req("ldwo r1, r15, 0" in assignment_add, "addition assignment loads current value")
     req("movi r2, 0x00000001" in assignment_add, "addition assignment loads increment")
     req("add  r1, r1, r2" in assignment_add, "addition assignment emits ADD")
-    req(assignment_add.count("stw  r1, [r15]") == 2, "addition assignment stores updated value")
+    req(assignment_add.count("stwo r1, r15, 0") == 2, "addition assignment stores updated value")
 
     # Second binary expression operator: subtraction with the same simple operands.
     constant_sub = compare_assembly(cc, "return_sub_constants", "constant minus constant")
@@ -191,21 +201,21 @@ def main():
     req("sub  r0, r0, r1" in constant_sub, "constant subtraction emits SUB")
 
     local_sub = compare_assembly(cc, "local_sub_constant", "local minus constant")
-    req("ldw  r0, [r15]" in local_sub, "local subtraction loads local operand")
+    req("ldwo r0, r15, 0" in local_sub, "local subtraction loads local operand")
     req("sub  r0, r0, r1" in local_sub, "local subtraction emits SUB")
 
     constant_sub_local = compare_assembly(cc, "constant_sub_local", "constant minus local")
     req("movi r0, 0x0000000A" in constant_sub_local, "constant-left subtraction loads literal")
-    req("ldw  r1, [r15]" in constant_sub_local, "constant-left subtraction loads local")
+    req("ldwo r1, r15, 0" in constant_sub_local, "constant-left subtraction loads local")
 
     local_sub_local = compare_assembly(cc, "local_sub_local", "local minus local")
-    req(local_sub_local.count("ldw  r") == 2, "local minus local loads both operands")
+    req(local_sub_local.count("ldwo r") == 2, "local minus local loads both operands")
 
     assignment_sub = compare_assembly(cc, "assignment_sub", "subtraction assignment")
-    req("ldw  r1, [r15]" in assignment_sub, "subtraction assignment loads current value")
+    req("ldwo r1, r15, 0" in assignment_sub, "subtraction assignment loads current value")
     req("movi r2, 0x00000001" in assignment_sub, "subtraction assignment loads decrement")
     req("sub  r1, r1, r2" in assignment_sub, "subtraction assignment emits SUB")
-    req(assignment_sub.count("stw  r1, [r15]") == 2, "subtraction assignment stores updated value")
+    req(assignment_sub.count("stwo r1, r15, 0") == 2, "subtraction assignment stores updated value")
 
     # Third binary expression operator: multiplication with the same simple operands.
     constant_mul = compare_assembly(cc, "return_mul_constants", "constant times constant")
@@ -214,21 +224,21 @@ def main():
     req("mul  r0, r0, r1" in constant_mul, "constant multiplication emits MUL")
 
     local_mul = compare_assembly(cc, "local_mul_constant", "local times constant")
-    req("ldw  r0, [r15]" in local_mul, "local multiplication loads local operand")
+    req("ldwo r0, r15, 0" in local_mul, "local multiplication loads local operand")
     req("mul  r0, r0, r1" in local_mul, "local multiplication emits MUL")
 
     constant_mul_local = compare_assembly(cc, "constant_mul_local", "constant times local")
     req("movi r0, 0x00000007" in constant_mul_local, "constant-left multiplication loads literal")
-    req("ldw  r1, [r15]" in constant_mul_local, "constant-left multiplication loads local")
+    req("ldwo r1, r15, 0" in constant_mul_local, "constant-left multiplication loads local")
 
     local_mul_local = compare_assembly(cc, "local_mul_local", "local times local")
-    req(local_mul_local.count("ldw  r") == 2, "local times local loads both operands")
+    req(local_mul_local.count("ldwo r") == 2, "local times local loads both operands")
 
     assignment_mul = compare_assembly(cc, "assignment_mul", "multiplication assignment")
-    req("ldw  r1, [r15]" in assignment_mul, "multiplication assignment loads current value")
+    req("ldwo r1, r15, 0" in assignment_mul, "multiplication assignment loads current value")
     req("movi r2, 0x00000003" in assignment_mul, "multiplication assignment loads factor")
     req("mul  r1, r1, r2" in assignment_mul, "multiplication assignment emits MUL")
-    req(assignment_mul.count("stw  r1, [r15]") == 2, "multiplication assignment stores updated value")
+    req(assignment_mul.count("stwo r1, r15, 0") == 2, "multiplication assignment stores updated value")
 
     # Fourth binary expression operator: signed division.
     constant_div = compare_assembly(cc, "expression_divide", "constant divided by constant")
@@ -237,21 +247,21 @@ def main():
     req("div  r0, r0, r1" in constant_div, "constant division emits DIV")
 
     local_div = compare_assembly(cc, "local_div_constant", "local divided by constant")
-    req("ldw  r0, [r15]" in local_div, "local division loads local operand")
+    req("ldwo r0, r15, 0" in local_div, "local division loads local operand")
     req("div  r0, r0, r1" in local_div, "local division emits DIV")
 
     constant_div_local = compare_assembly(cc, "constant_div_local", "constant divided by local")
     req("movi r0, 0x0000002A" in constant_div_local, "constant-left division loads literal")
-    req("ldw  r1, [r15]" in constant_div_local, "constant-left division loads local")
+    req("ldwo r1, r15, 0" in constant_div_local, "constant-left division loads local")
 
     local_div_local = compare_assembly(cc, "local_div_local", "local divided by local")
-    req(local_div_local.count("ldw  r") == 2, "local divided by local loads both operands")
+    req(local_div_local.count("ldwo r") == 2, "local divided by local loads both operands")
 
     assignment_div = compare_assembly(cc, "assignment_div", "division assignment")
-    req("ldw  r1, [r15]" in assignment_div, "division assignment loads current value")
+    req("ldwo r1, r15, 0" in assignment_div, "division assignment loads current value")
     req("movi r2, 0x00000006" in assignment_div, "division assignment loads divisor")
     req("div  r1, r1, r2" in assignment_div, "division assignment emits DIV")
-    req(assignment_div.count("stw  r1, [r15]") == 2, "division assignment stores updated value")
+    req(assignment_div.count("stwo r1, r15, 0") == 2, "division assignment stores updated value")
 
     # T32 has no REM instruction. Remainder lowers to a - (a / b) * b.
     constant_rem = compare_assembly(cc, "return_rem_constants", "constant remainder constant")
@@ -260,13 +270,13 @@ def main():
     req("sub  r0, r0, r13" in constant_rem, "remainder subtracts divisible portion")
 
     local_rem = compare_assembly(cc, "local_rem_constant", "local remainder constant")
-    req("ldw  r0, [r15]" in local_rem, "local remainder loads local operand")
+    req("ldwo r0, r15, 0" in local_rem, "local remainder loads local operand")
     req("div  r13, r0, r1" in local_rem, "local remainder emits synthesized division")
 
     assignment_rem = compare_assembly(cc, "assignment_rem", "remainder assignment")
     req("div  r13, r1, r2" in assignment_rem, "remainder assignment computes quotient")
     req("sub  r1, r1, r13" in assignment_rem, "remainder assignment restores remainder")
-    req(assignment_rem.count("stw  r1, [r15]") == 2, "remainder assignment stores updated value")
+    req(assignment_rem.count("stwo r1, r15, 0") == 2, "remainder assignment stores updated value")
 
     # Object mode still exports main for expression code.
     obj = BUILD / "local_add_constant.o"
@@ -346,15 +356,15 @@ def main():
 
     # Stage 10: comparison expressions produce canonical integer 0 or 1.
     eq_text = compare_assembly(cc, "comparison_eq_true", "equality comparison")
-    req("xor  r0, r0, r1" in eq_text, "equality compares via XOR")
-    req("shr  r0, r0, r10" in eq_text, "equality normalizes to Boolean")
+    req("seq  r0, r0, r1" in eq_text, "equality compares via SEQ")
+    req("seq  r0, r0, r1" in eq_text, "equality produces Boolean")
 
     ne_text = compare_assembly(cc, "comparison_ne_true", "inequality comparison")
-    req("xor  r0, r0, r1" in ne_text, "inequality compares via XOR")
+    req("sne  r0, r0, r1" in ne_text, "inequality compares via SNE")
 
     lt_text = compare_assembly(cc, "comparison_lt_true", "signed less-than comparison")
-    req("sub  r10, r0, r1" in lt_text, "signed less-than computes difference")
-    req("shr  r0, r10, r11" in lt_text, "signed less-than emits Boolean result")
+    req("slt  r0, r0, r1" in lt_text, "signed less-than compares via SLT")
+    req("slt  r0, r0, r1" in lt_text, "signed less-than emits Boolean result")
 
     compare_assembly(cc, "comparison_le_equal", "signed less-than-or-equal comparison")
     compare_assembly(cc, "comparison_gt_true", "signed greater-than comparison")
@@ -422,16 +432,16 @@ def main():
 
     # Stage 13: multiple local variables and fixed stack slots.
     two_local_text = compare_assembly(cc, "multi_two_locals", "two locals")
-    req("subi r15, r15, 8" in two_local_text,
+    req("subs r15, r15, 8" in two_local_text,
         "two locals allocate eight-byte stack frame")
     req("local int x at [r15 + 0]" in two_local_text,
         "first local assigned slot zero")
     req("local int y at [r15 + 4]" in two_local_text,
         "second local assigned slot four")
-    req("movi r10, 0x00000004" in two_local_text and
-        "add  r10, r15, r10" in two_local_text,
+    req("stwo r1, r15, 4" in two_local_text and
+        "ldwo r1, r15, 4" in two_local_text,
         "second local addressed by fixed stack offset")
-    req("addi r15, r15, 8" in two_local_text,
+    req("adds r15, r15, 8" in two_local_text,
         "two-local stack frame released")
 
     compile_and_execute(cc, "two_locals", 1, "historical two-local declaration")
@@ -447,11 +457,11 @@ def main():
     init_text = compare_assembly(cc, "init_from_local", "initializer from local")
     req("initialize local int y at [r15 + 4]" in init_text,
         "initializer identifies destination local")
-    req("ldw  r1, [r15]" in init_text,
+    req("ldwo r1, r15, 0" in init_text,
         "initializer loads previously declared local")
     req("add  r1, r1, r2" in init_text,
         "initializer evaluates arithmetic expression")
-    req("stw  r1, [r10]" in init_text,
+    req("stwo r1, r15, 4" in init_text,
         "initializer stores computed value into later slot")
 
     compile_and_execute(cc, "multi_initializer_expression", 2,
@@ -497,7 +507,7 @@ def main():
     uninit_text = compare_assembly(cc, "uninitialized_then_assign", "uninitialized local")
     req("uninitialized local int x" in uninit_text,
         "uninitialized local reserves stack slot")
-    req(uninit_text.count("stw  r1, [r15]") == 1,
+    req(uninit_text.count("stwo r1, r15, 0") == 1,
         "uninitialized local does not synthesize initialization store")
 
     compile_and_execute(cc, "uninitialized_then_assign", 5,
@@ -900,6 +910,12 @@ def main():
     verbose = run([str(cc), "-v", "-c", str(CASES / "local_add_constant.c"), "-o", str(verbose_obj)])
     req(verbose.returncode == 0 and "invoke: t32-as" in verbose.stdout, "-v shows invoked phase", verbose.stdout + verbose.stderr)
 
+    # Translation units without main are valid for separately linked libraries.
+    library_obj = BUILD / "without_main.o"
+    library_result = run([str(cc), "-c", str(CASES / "invalid_function.c"), "-o", str(library_obj)])
+    req(library_result.returncode == 0 and library_obj.exists(),
+        "compile library translation unit without main", library_result.stderr)
+
     # Semantic and syntax negatives.
     negatives = [
         ("assignment_undeclared.c", "assignment to undeclared local variable", "undeclared assignment"),
@@ -911,7 +927,6 @@ def main():
         ("invalid_else_without_if.c", "use of undeclared local variable", "else without if"),
         ("invalid_while_missing_rparen.c", "expected ')'", "while missing closing parenthesis"),
         ("undeclared_local.c", "undeclared local variable", "undeclared local"),
-        ("invalid_function.c", "translation unit requires main", "translation unit without main"),
         ("invalid_missing_semicolon.c", "expected ';'", "missing semicolon"),
         ("multi_duplicate_local.c", "duplicate local variable", "duplicate local"),
         ("multi_late_declaration.c", "local declarations before executable statements", "late local declaration"),
