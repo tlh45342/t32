@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Clean T32 build outputs via each component's own Makefile.
+"""Clean T32 generated artifacts by major subsystem.
 
-Disk images and exemplar directories are deliberately excluded.
-No source files or installed tools are removed by this dispatcher.
+Each component owns its clean target. The dispatcher preserves the existing
+child-before-parent ordering, skips protected trees, and reports failures.
 """
 from pathlib import Path
 import argparse
@@ -11,11 +11,16 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENTS = ("toolchain", "runtime", "vm", "firmware", "tests", "validation")
-# These contain potentially valuable guest disks or separately maintained trees.
-EXCLUDE = {
-    Path("firmware/disk0"),
-    Path("tests/performance"),
+LABELS = {
+    "toolchain": "toolchain",
+    "runtime": "runtime",
+    "vm": "VM",
+    "firmware": "firmware",
+    "tests": "test",
+    "validation": "validation",
 }
+EXCLUDE = {Path("firmware/disk0"), Path("tests/performance")}
+
 
 def targets():
     result = []
@@ -28,33 +33,65 @@ def targets():
             if not any(line.startswith("clean:") for line in content.splitlines()):
                 continue
             result.append(rel)
-    # Children first, then parents. Parent clean targets may recursively clean children.
+    # Preserve the established ordering: deepest components before parents.
     return sorted(set(result), key=lambda p: (-len(p.parts), str(p)))
 
-def main():
+
+def run_clean(rel, verbose):
+    command = ["make", "--no-print-directory", "clean"]
+    if verbose:
+        return subprocess.run(command, cwd=ROOT / rel, check=False).returncode, ""
+    # Suppress routine command chatter, but retain diagnostics on failure.
+    proc = subprocess.run(command, cwd=ROOT / rel, check=False,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          text=True, errors="replace")
+    return proc.returncode, proc.stdout
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("--verbose", action="store_true")
+    args = parser.parse_args(argv)
     work = targets()
-    print(f"T32 clean: {len(work)} component Makefiles", flush=True)
-    print("Preserved: exemplar/, firmware/disk0/, tests/performance/, installed tools", flush=True)
     errors = []
-    for rel in work:
-        print(f"  {'WOULD CLEAN' if args.dry_run else 'CLEAN'} {rel}", flush=True)
-        if args.dry_run:
+    print("T32 clean: preserving exemplar/, firmware/disk0/, "
+          "tests/performance/, installed tools" if args.verbose else
+          "Cleaning T32 generated artifacts", flush=True)
+    # Group output by major subsystem, while preserving child-first execution.
+    for component in COMPONENTS:
+        subset = [rel for rel in work if rel.parts[0] == component]
+        if not subset:
             continue
-        try:
-            proc = subprocess.run(["make", "--no-print-directory", "clean"],
-                                  cwd=ROOT / rel, check=False)
-            if proc.returncode:
-                errors.append((str(rel), proc.returncode))
-        except OSError as exc:
-            errors.append((str(rel), str(exc)))
+        label = LABELS[component]
+        print(f"{'Would clean' if args.dry_run else 'Cleaning'} "
+              f"{label} artifacts" +
+              (f" ({len(subset)} components)" if args.verbose else ""),
+              flush=True)
+        for rel in subset:
+            if args.verbose:
+                print(f"  {'WOULD CLEAN' if args.dry_run else 'CLEAN'} {rel}",
+                      flush=True)
+            if args.dry_run:
+                continue
+            try:
+                status, output = run_clean(rel, args.verbose)
+                if status:
+                    errors.append((rel, status))
+                    print(f"  FAILED {rel} (exit {status})", file=sys.stderr,
+                          flush=True)
+                    if output:
+                        print(output.rstrip(), file=sys.stderr, flush=True)
+            except OSError as exc:
+                errors.append((rel, str(exc)))
+                print(f"  FAILED {rel}: {exc}", file=sys.stderr, flush=True)
     if errors:
-        print("Failed components:", errors, file=sys.stderr)
+        print(f"T32 clean failed: {len(errors)} component(s)", file=sys.stderr,
+              flush=True)
         return 1
-    print("T32 clean complete" if not args.dry_run else "Dry run complete", flush=True)
+    print("Dry run complete" if args.dry_run else "Clean complete", flush=True)
     return 0
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -92,10 +92,10 @@ ifeq ($(OS),Windows_NT)
 endif
 
 clean:
-	@$(PYTHON) tools/clean.py
+	@$(PYTHON) tools/clean.py $(if $(filter 1,$(V)),--verbose,)
 
 clean-dry-run:
-	@$(PYTHON) tools/clean.py --dry-run
+	@$(PYTHON) tools/clean.py --dry-run $(if $(filter 1,$(V)),--verbose,)
 
 rebuild: clean all
 
@@ -117,7 +117,8 @@ help info:
 	@echo   make test-blackjack Run isolated Blackjack/T32 cache regression tests
 	@echo   make test           Run VM smoke tests after building
 	@echo   make install        Install T32 tools and VM binaries
-	@echo   make clean          Clean generated build products safely
-	@echo   make clean-dry-run  Preview clean operations
+	@echo   make clean          Clean by subsystem (quiet, safe)
+	@echo   make clean V=1      Show component cleanup commands
+	@echo   make clean-dry-run  Preview cleanup without deleting files
 	@echo   make rebuild        Clean and rebuild
 	@echo   make show-config    Show build settings
