@@ -27,7 +27,7 @@ def run(*cmd):
     subprocess.run(cmd, cwd=root, check=True)
 
 for name in required:
-    if name in special:
+    if name in special or name in coreutils - {"hexdump"}:
         continue
     # Legacy scheduler-test install name uses the worker2 program.
     source_name = "worker2" if name == "worker2-sched" else name
@@ -46,7 +46,7 @@ for name in required:
     # All applications share the installed BLACKJACK crt0 and runtime.
     # Keep the shell's distinct 0x70000 load address.
     objects = [str(Path.home() / ".local/lib/t32/crt0-blackjack.o")]
-    source = Path('O:/local/coreutil/src/ls.c') if name == 'ls' else app / 'main.c'
+    source = app / 'main.c'
     if source.exists():
         asm = build / (name + "-main.s")
         obj = build / (name + "-main.o")

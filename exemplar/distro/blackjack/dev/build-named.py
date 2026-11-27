@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Build BLACKJACK DNS programs from the distro's downstream C snapshots.
+"""Build BLACKJACK DNS programs from the distro's local C snapshots.
 
 The compiler driver selects shared crt0 and runtime; no app start.s.
 """
 from pathlib import Path
 import subprocess
 root = Path(__file__).resolve().parents[1]
-canonical = root / 'downstream' / 'named' / 'src'
+canonical = root / 'local' / 'named' / 'src'
 build = root / 'build'
 build.mkdir(exist_ok=True)
 for name in ('named', 'nslookup', 'test-receive', 'test-send'):

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Synchronize portable upstream utilities into T32 downstream sources."""
+"""Synchronize portable upstream utilities into T32 local sources."""
 from pathlib import Path
 import shutil
 
 root = Path(__file__).resolve().parents[1]
-down = root / "downstream"
+down = root / "local"
 up = Path("O:/local")
 mapping = {
     "named": ("named.c", "nslookup.c", "test-receive.c", "test-send.c"),
@@ -18,7 +18,7 @@ for package, names in mapping.items():
         if not (source / name).is_file():
             raise FileNotFoundError(source / name)
         shutil.copy2(source / name, dest / name)
-        print("DOWNSTREAM", dest / name)
+        print("LOCAL", dest / name)
 dns = root / "network" / "dns"
 for name in ("named.conf", "resolv.conf"):
     dest = down / "named" / "config" / name

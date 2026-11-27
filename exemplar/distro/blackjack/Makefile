@@ -5,15 +5,16 @@ QEMU_IMG ?= qemu-img
 BUILD := build
 DEV := dev
 
-.PHONY: all compile help kernel network local-tools ntpd ip named image vm2 run test test-loopback test-pid test-network test-named test-scheduler test-cache clean distclean build-number
+.PHONY: coreutils all compile help kernel network local-tools ntpd ip named image vm2 run test test-loopback test-pid test-network test-named test-scheduler test-cache clean distclean build-number
 
 all: image
 
 # Compile utilities once; image publication is the default build.
-compile: kernel network local-tools ntpd ip named spinners
+compile: kernel network local-tools ntpd ip named spinners coreutils
 	$(PYTHON) $(DEV)/build-ansi-deb.py
 	$(PYTHON) $(DEV)/build-guest-apps.py
-	$(PYTHON) $(DEV)/build-coreutils-package.py
+coreutils: | $(BUILD)
+	$(PYTHON) $(DEV)/build-coreutils.py
 
 help:
 	@echo Targets: all compile kernel network local-tools ntpd ip image vm2 run test clean build-number

@@ -1,0 +1,3 @@
+# Blackjack Coreutils
+
+`src/` contains the supported T32 ports used by `make coreutils`. `upstream/` is a source-only snapshot of O:/local/coreutil, including utilities not yet supported by T32 (such as df). Normal builds do not access that external tree. `python dev/import-coreutils.py` explicitly refreshes upstream sources; port changes are deliberate. Existing apps sources are retained for compatibility with other build/test scripts. The package manifest is unchanged. Requires installed T32 tools, shared crt0, built runtime/libt32 archive and Guppy. No production disk images are modified by this target.
